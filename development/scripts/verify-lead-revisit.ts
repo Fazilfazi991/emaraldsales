@@ -1,0 +1,104 @@
+/** Local CRM only. Exercise the actual search, profile and repeat check-in UI. */
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+import { openDatabase, migrate } from "../src/database.js";
+import { seedSynthetic } from "../src/fixtures.js";
+import { application } from "../src/server.js";
+import type { Config } from "../src/config.js";
+
+const db = await openDatabase();
+await migrate(db);
+const fixture = await seedSynthetic(db, 100);
+const settings: Config = {host:"127.0.0.1",port:0,origin:"http://127.0.0.1",dataDir:"",secure:false,visitPolicy:"approved-v2",dutyPolicy:"approved-v1"};
+const server = application(db, settings);
+await new Promise<void>(resolve => server.listen(0, settings.host, resolve));
+settings.origin = "http://127.0.0.1:" + (server.address() as {port:number}).port;
+const browser = await chromium.launch({channel:"msedge",headless:true});
+try {
+  const page = await browser.newPage({viewport:{width:390,height:844}});
+  page.setDefaultTimeout(10000);
+  const login = async (slug: string) => {
+    const account = fixture.accounts.find(a => a.email === slug + "@local.invalid")!;
+    await page.goto(settings.origin);
+    await page.locator("#email").fill(account.email);
+    await page.locator("#password").fill(account.password);
+    await page.getByRole("button",{name:"Sign in",exact:true}).click();
+    await page.getByRole("heading",{name:"Your working day"}).waitFor();
+  };
+  const nav = (view: string) => page.locator('[data-view="'+view+'"]:visible').first().click();
+  const name = "Zinnia Fictional Revisit";
+  const search = async (q:string) => {
+    const finished = page.waitForResponse(r => {
+      const u = new URL(r.url());
+      return u.pathname === "/api/shops" && u.searchParams.get("q") === q;
+    });
+    await page.locator("#search").fill(q);
+    const response = await finished;
+    assert.equal(response.status(),200);
+    await page.waitForFunction(() => !document.querySelector('#content[aria-busy]'));
+    return (await response.json()).rows;
+  };
+  const checkout = async (note:string) => {
+    await page.locator("[data-checkin]").click();
+    await page.locator("[data-checkout]").click();
+    await page.locator("#field-notes").fill(note);
+    await page.getByRole("button",{name:"Check Out · Save Visit"}).click();
+    await page.getByText(note,{exact:true}).waitFor();
+  };
+  await login("ahmed");
+  await page.getByRole("button",{name:"Search shops"}).click();
+  await search("No previous match");
+  await page.locator("[data-add]").click();
+  await page.locator("#field-name").fill(name);
+  await page.locator("#field-area").fill("Test area");
+  await page.locator("#field-phone").fill("000123456");
+  await page.getByRole("button",{name:"Save New Shop"}).click();
+  const id = await page.locator("[data-checkin]").getAttribute("data-checkin");
+  assert.ok(id);
+  await checkout("First discussion");
+  await page.locator("[data-back]").click();
+  await page.locator("#search").waitFor();
+  const backVisible = await page.locator('[data-shop="'+id+'"]').count();
+  await nav("dashboard");
+  await page.getByRole("button",{name:"Search shops"}).click();
+  const matches = await search(name);
+  console.log({backVisible,matchingLeads:matches.length});
+  assert.equal(matches[0]?.id,id);
+  assert.equal(backVisible,1);
+  await page.locator('[data-shop="'+id+'"]').click();
+  await page.getByText("First discussion",{exact:true}).waitFor();
+  await page.locator("[data-logout]").click();
+  await page.locator("#email").waitFor();
+  await page.setViewportSize({width:1440,height:900});
+  await login("ahmed");
+  await nav("shops");
+  await page.getByRole("heading",{name:"Customers",exact:true}).first().waitFor();
+  assert.equal(await page.locator('[data-label="STATUS"]').evaluateAll(cells=>cells.every(c=>c.textContent==="Customer")),true);
+  assert.equal((await search("000123456"))[0]?.id,id);
+  await page.locator('[data-shop="'+id+'"]').click();
+  await checkout("Return discussion");
+  await page.reload();
+  await nav("leads");
+  assert.equal((await search(name))[0]?.visit_count,2);
+  await page.locator('[data-shop="'+id+'"]').click();
+  await page.getByText("First discussion",{exact:true}).waitFor();
+  await page.getByText("Return discussion",{exact:true}).waitFor();
+  await nav("shops");
+  await page.locator(".filter-options summary").click();
+  await page.locator('[data-filter="when"]').selectOption("visited");
+  await page.waitForFunction(()=>!document.querySelector('#content[aria-busy]'));
+  assert.equal(await page.locator('[data-shop="'+id+'"]').count(),1);
+  await page.locator("[data-logout]").click();
+  await page.locator("#email").waitFor();
+  await login("naseer");
+  await nav("shops");
+  assert.equal((await search(name)).length,0);
+  assert.equal((await page.request.get(settings.origin+"/api/shops/"+id)).status(),404);
+  assert.ok((await search("Al Noor Building Materials")).some((s:{status:string})=>s.status==="Customer"));
+  console.log("PASS New enquiry, repeat visit, fresh login, history, customer search and other salesperson privacy");
+} finally {
+  await browser.close();
+  server.closeAllConnections();
+  await new Promise<void>(resolve => server.close(()=>resolve()));
+  await db.close();
+}

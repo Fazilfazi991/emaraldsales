@@ -16,6 +16,7 @@ type Row = Record<string, any>;
 type List = { rows: Row[]; total: number; page: number; pageSize: number };
 type Profile = { shop: Row; visits: Row[]; followups: Row[] };
 type Filter = {
+  forVisit?: boolean;
   q: string;
   person: string;
   area: string;
@@ -377,7 +378,7 @@ function executiveDashboard() {
   const today = dashboard.today.rows.filter((v: Row) => v.visitor_id === me.actor.id);
   const due = dashboard.followups.filter((f: Row) => f.owner_id === me.actor.id);
   const follows = due.map((f: Row) => `<div class="follow-row"><div class="left">${shopLink(f.shop_id, f.shop_name)}<span>${date(f.due_date)}</span></div>${badge(f.due_date < serverDay ? "Overdue" : f.due_date === serverDay ? "Due today" : "Scheduled")}</div>`).join("");
-  return `${heading("Field workspace", "Your working day", date(serverDay), button("Refresh", "data-refresh"))}${dutyCard()}${panel(active ? "Your visit in progress" : "Ready for your next visit?", active ? "Open the shop to finish and save your visit." : "Search for a shop, review its history, then check in.", `<div class="panel-body daily-next">${active ? `<div><strong>${h(active.shop_name)}</strong><p class="subheading">Checked in ${date(active.checked_in_at)} at ${time(active.checked_in_at)}</p></div>${button("Open visit · Check out", `data-shop="${h(active.shop_id)}"`, true)}` : button("Search shops", 'data-view="shops"', true)}</div>`)}<div class="layout-main section"><div class="stack">${panel("Your visits today", `${today.length} recorded · ${today.filter((v: Row) => v.checked_out_at).length} completed`, visitRows(today))}</div><aside>${panel("Your follow-ups due", "Overdue and next three days · Open a shop to update", `<div class="panel-body">${follows || '<p class="empty">No follow-ups due. Add an optional follow-up date when completing a visit.</p>'}</div>`)}</aside></div>`;
+  return `${heading("Field workspace", "Your working day", date(serverDay), button("Refresh", "data-refresh"))}${dutyCard()}${panel(active ? "Your visit in progress" : "Ready for your next visit?", active ? "Open the shop to finish and save your visit." : "Search for a shop, review its history, then check in.", `<div class="panel-body daily-next">${active ? `<div><strong>${h(active.shop_name)}</strong><p class="subheading">Checked in ${date(active.checked_in_at)} at ${time(active.checked_in_at)}</p></div>${button("Open visit · Check out", `data-shop="${h(active.shop_id)}"`, true)}` : button("Search shops", 'data-view="shops" data-visit-search', true)}</div>`)}<div class="layout-main section"><div class="stack">${panel("Your visits today", `${today.length} recorded · ${today.filter((v: Row) => v.checked_out_at).length} completed`, visitRows(today))}</div><aside>${panel("Your follow-ups due", "Overdue and next three days · Open a shop to update", `<div class="panel-body">${follows || '<p class="empty">No follow-ups due. Add an optional follow-up date when completing a visit.</p>'}</div>`)}</aside></div>`;
 }
 function options(values: [string, string][], selected: string) {
   return values
@@ -414,19 +415,30 @@ function toolbar(visits = false) {
 function pages() {
   return `<div class="pagination">${button("← Previous", `data-page="${list.page - 1}" ${list.page === 0 ? "disabled" : ""}`)}<span>Page ${list.page + 1} of ${Math.max(1, Math.ceil(list.total / list.pageSize))}</span>${button("Next →", `data-page="${list.page + 1}" ${(list.page + 1) * list.pageSize >= list.total ? "disabled" : ""}`)}</div>`;
 }
+// Keep ordinary browsing customer-only. A visit can also be at an assigned enquiry.
+function visitSearch() {
+  return !demo && executive() && view === "shops" &&
+    (filters.forVisit || filters.q.trim() !== "" || filters.when === "visited" ||
+      (filters.status !== "" && filters.status !== "Customer"));
+}
 function renderShops() {
+  const visiting = visitSearch();
+  const title = view === "leads" ? (demo ? "New shops" : "Enquiries")
+    : visiting ? "Customers and my enquiries" : demo ? "Shops" : "Customers";
   return (
     heading(
       view === "leads"
         ? "New accounts from the field"
         : "Your customer directory",
-      view === "leads" ? (demo ? "New shops" : "Enquiries") : (demo ? "Shops" : "Customers"),
-      "Search your shop network. Open a shop to review every past visit.",
+      title,
+      !demo && executive() && view === "shops"
+        ? "Search customers and your assigned enquiries by shop name, mobile, contact or area."
+        : "Search your shop network. Open a shop to review every past visit.",
       executive() ? button("＋ Add New Shop", "data-add", true) : "",
     ) +
     panel(
-      view === "leads" ? (demo ? "New shops" : "Enquiries") : (demo ? "All shops" : "Customers"),
-      "Shared history across the field team",
+      demo && view === "shops" ? "All shops" : title,
+      visiting ? "Open a shop to see previous visits and check in again." : "Shared history across the field team",
       toolbar() +
         table(
           [
@@ -526,12 +538,12 @@ async function applyDutyRange(from: string, to: string) {
   }
 }
 function query() {
-  const p = new URLSearchParams({ page: String(filters.page), q: filters.q });
+  const p = new URLSearchParams({ page: String(filters.page), q: filters.q.trim() });
   for (const k of ["person", "area", "status"] as const)
     if (filters[k]) p.set(k, filters[k]);
   if (view === "leads") p.set("lead", "true");
   if (!demo && view === "leads") p.set("kind", "lead");
-  if (!demo && view === "shops") p.set("kind", "customer");
+  if (!demo && view === "shops") p.set("kind", visitSearch() ? "all" : "customer");
   if (view !== "visits" && filters.when) p.set("when", filters.when);
   if (filters.from) p.set("from", filters.from);
   if (filters.to) p.set("to", filters.to);
@@ -898,17 +910,22 @@ document.addEventListener("click", async (e) => {
     }
     if (d.view) {
       clearTimeout(searchTimer);
-      savedFilters.set(view,{...filters}); savedScroll.set(view,window.scrollY);
+      const startVisit = !demo && executive() && d.visitSearch !== undefined;
+      if (!filters.forVisit) {
+        savedFilters.set(view,{...filters});
+        savedScroll.set(view,window.scrollY);
+      }
       view = d.view;
       selected = null;
-      filters = {...(savedFilters.get(view)??{ q: "", person: "", area: "", status: "", when: "", from: "", to: "", page: 0 })};
+      filters = startVisit ? {q:"", person:"", area:"", status:"", when:"", from:"", to:"", page:0, forVisit:true}
+        : {...(savedFilters.get(view)??{ q: "", person: "", area: "", status: "", when: "", from: "", to: "", page: 0 })};
       await render();
-      window.scrollTo(0, savedScroll.get(view)??0);
+      window.scrollTo(0, startVisit ? 0 : savedScroll.get(view)??0);
       return;
     }
     if (d.clearFilters !== undefined) {
       clearTimeout(searchTimer);
-      filters = { q: "", person: "", area: "", status: "", when: "", from: "", to: "", page: 0 };
+      filters = { q: "", person: "", area: "", status: "", when: "", from: "", to: "", page: 0, forVisit: filters.forVisit };
       await render();
       return;
     }
@@ -1133,6 +1150,12 @@ $("dialogForm").addEventListener("submit", (e) => {
       );
       selected = result.shop.id;
       view = "leads";
+      if (!demo) {
+        // Back to list should find the saved enquiry even after an unrelated search.
+        filters = {q:result.shop.name, person:"", area:"", status:"", when:"", from:"", to:"", page:0};
+        savedScroll.set(view,0);
+        if (!meta.areas.includes(result.shop.area)) meta.areas.push(result.shop.area);
+      }
     }
     if (action === "shop-update" || action === "transfer")
       await api(`/shops/${id}/${action === "transfer" ? "transfer" : "update"}`, {...data, version}, true);
