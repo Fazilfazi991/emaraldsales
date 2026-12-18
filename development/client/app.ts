@@ -89,7 +89,14 @@ let managerState: ManagerState | undefined;
 let collectionView: {dispose:()=>void}|undefined;
 let filtersOpen = false;
 let demoDayRefreshPending = false;
-let retryOperation: { work: () => Promise<unknown>; message: string } | null = null;
+let retryOperation: { work: () => Promise<unknown>; message: string; continueAdding: boolean } | null = null;
+let refreshAfterEntry = false;
+let selectingAreas = false;
+const areaIds = new Set<string>();
+function stopAreaSelection() {
+  selectingAreas = false;
+  areaIds.clear();
+}
 class ApiError extends Error {
   constructor(
     public status: number,
@@ -283,6 +290,8 @@ function loginScreen(message = "") {
   });
 }
 function resetWorkspace() {
+  stopAreaSelection();
+  refreshAfterEntry = false;
   reads.abort(); screenReads.clear(); savedFilters.clear(); savedScroll.clear(); lastScreen="";
   adminState=undefined;adminView?.dispose();adminView=undefined;
   managerState=undefined;
@@ -421,6 +430,119 @@ function visitSearch() {
     (filters.forVisit || filters.q.trim() !== "" || filters.when === "visited" ||
       (filters.status !== "" && filters.status !== "Customer"));
 }
+function areaCheckbox(row: Row) {
+  return selectingAreas && !demo && supervisor()
+    ? `<input type="checkbox" class="area-check" data-area-id="${h(row.id)}" aria-label="Select ${h(row.name)}" ${areaIds.has(row.id) ? "checked" : ""}>`
+    : "";
+}
+function areaActions() {
+  if (demo || !supervisor()) return "";
+  if (!selectingAreas) return '<div class="area-tools">'+button("Bulk Edit Area","data-area-start")+"</div>";
+  return `<div class="area-tools">
+    <strong role="status" id="areaCount">${areaIds.size} selected</strong>
+    ${button("Select All on Current Page","data-area-all")}
+    ${button("Clear Selection","data-area-clear")}
+    ${button("Change selected", 'data-area-mode="selected" '+(areaIds.size ? "" : "disabled"),true)}
+    ${button("Rename an area", 'data-area-mode="rename"')}
+    ${button("Cancel","data-area-exit")}
+    <small>Selections carry across pages. Changing filters clears them.</small>
+  </div>`;
+}
+function syncAreaSelection() {
+  document.querySelectorAll<HTMLInputElement>("[data-area-id]").forEach(box => {
+    box.checked = areaIds.has(box.dataset.areaId!);
+  });
+  if ($("areaCount")) $("areaCount").textContent = areaIds.size+" selected";
+  const change = document.querySelector<HTMLButtonElement>('[data-area-mode="selected"]');
+  if (change) change.disabled = !areaIds.size;
+}
+// Never select rows left on screen while a different page or filter is loading.
+function lockAreaRows() {
+  if (!selectingAreas) return;
+  document.querySelectorAll<HTMLInputElement | HTMLButtonElement>(
+    "[data-area-id],[data-area-all],[data-area-mode]"
+  ).forEach(control => control.disabled = true);
+}
+function areaForm(rename: boolean) {
+  formAction = "area-preview";
+  const scope = view === "shops" ? "customer" : "lead";
+  const fields = rename
+    ? field("oldArea","Existing Area","select",true,"",[["","Select existing area"],...meta.areas.filter(Boolean).map((a):[string,string]=>[a,a])]) +
+      field("scope","Update","select",true,scope,[["customer","Customers"],["lead","Enquiries"],["both","Both"]])
+    : "";
+  dialog("Bulk Edit Area", rename ? "Update every exact match, regardless of list filters." : areaIds.size+" selected records",
+    '<div class="form-grid">'+fields+field("area","New Area","text",true)+'</div><div id="areaPreview" aria-live="polite"></div>',
+    submit("Preview changes"));
+}
+type AreaPreview = {token:string; total:number; customers:number; enquiries:number; newArea:string; examples:{name:string;area:string}[]};
+let areaReview: {plan: Row; preview: AreaPreview} | undefined;
+let areaRequest = 0;
+function clearAreaReview() {
+  areaReview = undefined;
+  areaRequest++;
+  if (formAction === "area-preview" && $("areaPreview")) {
+    $("areaPreview").innerHTML = "";
+    $("dialogFoot").innerHTML = submit("Preview changes");
+  }
+}
+async function reviewArea(data: Record<string,string>) {
+  const plan = data.scope
+    ? { mode:"rename", scope:data.scope, oldArea:data.oldArea, newArea:data.area }
+    : { mode:"selected", scope:view==="shops"?"customer":"lead", ids:[...areaIds].sort(), newArea:data.area };
+  const ticket = ++areaRequest;
+  const output = $("areaPreview");
+  $("saveErrorDialog").hidden = true;
+  $("dialogFoot").innerHTML = '<span role="status">Checking records…</span>';
+  try {
+    const preview: AreaPreview = await api("/areas/preview",plan);
+    if (ticket !== areaRequest || !output.isConnected) return;
+    const {total,customers,enquiries,newArea,examples} = preview;
+    if (!total) {
+      output.textContent = "No records would change. Choose another area.";
+      $("dialogFoot").innerHTML = submit("Preview changes");
+      return;
+    }
+    areaReview = {plan,preview};
+    output.innerHTML = `<p><strong>${total} to update · ${customers} ${customers===1?"customer":"customers"} · ${enquiries} ${enquiries===1?"enquiry":"enquiries"}</strong></p>
+      <p>${data.scope ? h(data.oldArea)+" → " : "New area · "}<strong>${h(newArea)}</strong></p>
+      ${!data.scope && total < areaIds.size ? `<p>${areaIds.size-total} already in this area will be skipped.</p>` : ""}
+      ${examples.map(r=>`<div>${h(r.name)} · ${h(r.area)} → ${h(newArea)}</div>`).join("")}
+      ${total > examples.length ? `<p>And ${total-examples.length} more</p>` : ""}`;
+    // A separate button prevents Enter in a text field from confirming an edit.
+    $("dialogFoot").innerHTML = button("Confirm &amp; update "+total,"data-area-confirm",true);
+    output.scrollIntoView({block:"nearest"});
+  } catch (error) {
+    if (ticket !== areaRequest || !output.isConnected) return;
+    $("dialogFoot").innerHTML = submit("Preview changes");
+    output.textContent = error instanceof Error ? error.message : "Could not load the preview. Try again.";
+  }
+}
+async function confirmArea() {
+  if (!areaReview || formAction !== "area-preview" || !supervisor()) return;
+  const {plan,preview} = areaReview;
+  await mutateWork(async () => {
+    try {
+      await api("/areas/apply",{plan,token:preview.token},true);
+    } catch (error) {
+      if (!unconfirmed) clearAreaReview();
+      throw error;
+    }
+    stopAreaSelection();
+    areaReview = undefined;
+    // The saved edit is final even if the separate metadata refresh fails.
+    try { meta = await api("/metadata"); }
+    catch {
+      if (!meta.areas.includes(preview.newArea)) meta.areas.push(preview.newArea);
+      toast("Area saved. Refresh to reload the full area list.");
+    }
+    filters.area = "";
+    filters.page = 0;
+    for (const key of ["shops","leads"]) {
+      const saved = savedFilters.get(key);
+      if (saved?.area && !meta.areas.includes(saved.area)) { saved.area = ""; saved.page = 0; }
+    }
+  }, "Area updated for "+preview.total+(preview.total===1?" record.":" records."));
+}
 function renderShops() {
   const visiting = visitSearch();
   const title = view === "leads" ? (demo ? "New shops" : "Enquiries")
@@ -434,13 +556,13 @@ function renderShops() {
       !demo && executive() && view === "shops"
         ? "Search customers and your assigned enquiries by shop name, mobile, contact or area."
         : "Search your shop network. Open a shop to review every past visit.",
-      executive() ? button("＋ Add New Shop", "data-add", true)
+      selectingAreas ? "" : executive() ? button("＋ Add New Shop", "data-add", true)
         : !demo && supervisor() ? button(view === "leads" ? "+ Add Enquiry" : "+ Add Customer", "data-add", true) : "",
     ) +
     panel(
       demo && view === "shops" ? "All shops" : title,
       visiting ? "Open a shop to see previous visits and check in again." : "Shared history across the field team",
-      toolbar() +
+      toolbar() + areaActions() +
         table(
           [
             "SHOP / CONTACT",
@@ -455,7 +577,7 @@ function renderShops() {
           list.rows
             .map(
               (s) =>
-                `<tr>${cell("SHOP / CONTACT", `<div class="shop-record"><span class="shop-initial">${h(s.name[0])}</span><span>${shopLink(s.id, s.name)}<span class="cell-sub">${h(s.contact)}</span></span></div>`)}${cell("MOBILE", h(s.phone))}${cell("AREA", h(s.area))}${cell("SALES EXECUTIVE", personCell(s.assigned_executive_id))}${cell("STATUS", badge(s.status))}${cell("LAST VISIT", date(s.last_visit))}${cell("FOLLOW-UP", date(s.next_followup))}${cell("TOTAL VISITS", `${s.visit_count} visits →`)}</tr>`,
+                `<tr>${cell("SHOP / CONTACT", `<div class="shop-record">${areaCheckbox(s)}<span class="shop-initial">${h(s.name[0])}</span><span>${shopLink(s.id, s.name)}<span class="cell-sub">${h(s.contact)}</span></span></div>`)}${cell("MOBILE", h(s.phone))}${cell("AREA", h(s.area))}${cell("SALES EXECUTIVE", personCell(s.assigned_executive_id))}${cell("STATUS", badge(s.status))}${cell("LAST VISIT", date(s.last_visit))}${cell("FOLLOW-UP", date(s.next_followup))}${cell("TOTAL VISITS", `${s.visit_count} visits →`)}</tr>`,
             )
             .join(""),
         ) +
@@ -574,6 +696,7 @@ function navigation() {
   $("crumb").textContent=selected?"Shop profile":view==="dashboard"?(executive()?"Today":delivery()?"My duty":"Overview"):visibleNav().find(n=>n[0]===view)?.[2]??"Workspace";
 }
 async function render() {
+  lockAreaRows();
   collectionView?.dispose();collectionView=undefined;
   if(adminView)adminState=adminView.state();adminView?.dispose();adminView=undefined;
   if(managerView)managerState=managerView.state();
@@ -740,6 +863,7 @@ function dialog(
   actions: string,
 ) {
   $("dialog").classList.remove("demo-visit-checkout");
+  $("dialogDescription").removeAttribute("role");
   $("dialogTitle").textContent = title;
   $("dialogDescription").textContent = description;
   $("dialogBody").innerHTML =
@@ -793,7 +917,7 @@ function createRecordForm(customer: boolean) {
     (customer ? field("location", "Location / Address") : "") +
     field("assignedExecutiveId", "Assigned Sales Executive", "select", false, "", choices) +
     field("notes", "Notes", "textarea") + "</div>",
-    submit("Save " + label));
+    submit("Save " + label) + (customer ? '<button type="submit" class="button" value="another">Save &amp; Add New</button>' : ""));
 }
 function shopManagementForm(transfer: boolean) {
   const s = profile!.shop;
@@ -812,8 +936,8 @@ function addFollowupForm() {
 async function auditHistory(page = 0) {
   const result = await api(`/shops/${profile!.shop.id}/audit?page=${page}`);
   formAction = "";
-  const labels: Record<string, string> = {"customer.create":"Customer created", "lead.create":"Enquiry created", "shop.discover":"Enquiry created", "shop.update":"Shop details changed", "shop.transfer":"Shop transferred", "followup.assign":"Follow-up assigned", "followup.create":"Follow-up added", "followup.complete":"Follow-up completed", "followup.reschedule":"Follow-up rescheduled", "followup.cancel":"Follow-up cancelled", "visit.checkin":"Visit check-in", "visit.checkout":"Visit completed", "shop.create":"Shop created"};
-  const rows = result.rows.map((row: Row) => `<article class="followup-item"><strong>${h(labels[row.action] ?? String(row.action).replaceAll(".", " "))}</strong><p>${h(row.actor_name)} · ${date(row.happened_at)} ${time(row.happened_at)}</p>${row.details?.reason ? `<p>${h(row.details.reason)}</p>` : ""}</article>`).join("");
+  const labels: Record<string, string> = {"shop.area.bulk":"Area changed", "customer.create":"Customer created", "lead.create":"Enquiry created", "shop.discover":"Enquiry created", "shop.update":"Shop details changed", "shop.transfer":"Shop transferred", "followup.assign":"Follow-up assigned", "followup.create":"Follow-up added", "followup.complete":"Follow-up completed", "followup.reschedule":"Follow-up rescheduled", "followup.cancel":"Follow-up cancelled", "visit.checkin":"Visit check-in", "visit.checkout":"Visit completed", "shop.create":"Shop created"};
+  const rows = result.rows.map((row: Row) => `<article class="followup-item"><strong>${h(labels[row.action] ?? String(row.action).replaceAll(".", " "))}</strong><p>${h(row.actor_name)} · ${date(row.happened_at)} ${time(row.happened_at)}</p>${row.action === "shop.area.bulk" ? `<p>${h(row.details.previousArea)} → ${h(row.details.newArea)}</p>` : ""}${row.details?.reason ? `<p>${h(row.details.reason)}</p>` : ""}</article>`).join("");
   dialog("Record history", profile!.shop.name, rows || '<p class="empty">No changes recorded yet.</p>', button("Previous", `data-audit-page="${page - 1}" ${page === 0 ? "disabled" : ""}`) + button("Next", `data-audit-page="${page + 1}" ${(page + 1) * result.pageSize >= result.total ? "disabled" : ""}`) + button("Close", "data-dismiss"));
 }
 async function gps() {
@@ -839,7 +963,7 @@ async function gps() {
     ),
   );
 }
-async function mutateWork(work: () => Promise<unknown>, message: string) {
+async function mutateWork(work: () => Promise<unknown>, message: string, continueAdding = false) {
   if (submitting) return;
   if (unconfirmed && work !== retryOperation?.work) {
     showError(new Error("Use Retry save to confirm your previous action first."));
@@ -847,7 +971,9 @@ async function mutateWork(work: () => Promise<unknown>, message: string) {
   }
   submitting = true;
   reads.abort(); epoch++;
-  retryOperation = { work, message };
+  retryOperation = { work, message, continueAdding };
+  let focusName = false;
+  if (continueAdding) $("dialogDescription").textContent = "Name and area are required.";
   const buttons = Array.from(
     document.querySelectorAll<HTMLButtonElement>("button"),
   ).filter((b) => !b.disabled);
@@ -863,6 +989,18 @@ async function mutateWork(work: () => Promise<unknown>, message: string) {
   try {
     await work();
     retryOperation = null;
+    if (continueAdding && ($("dialog") as HTMLDialogElement).open && formAction === "customer") {
+      for (const name of ["name","contact","phone","location","notes"])
+        $<HTMLInputElement | HTMLTextAreaElement>("field-"+name).value = "";
+      $("saveErrorDialog").hidden = true;
+      $("dialogDescription").setAttribute("role","status");
+      $("dialogDescription").textContent = "Customer saved successfully.";
+      $("dialogBody").scrollTop = 0;
+      refreshAfterEntry = true;
+      focusName = true;
+      return;
+    }
+    refreshAfterEntry = false;
     ($("dialog") as HTMLDialogElement).close();
     toast(message);
     await render();
@@ -872,6 +1010,7 @@ async function mutateWork(work: () => Promise<unknown>, message: string) {
       alert.textContent =
         error instanceof Error ? error.message : "Save not confirmed.";
       alert.hidden = false;
+      $("dialogBody").scrollTop = 0;
     } else showError(error);
     if (unconfirmed) {
       if (alert && ($("dialog") as HTMLDialogElement).open)
@@ -885,11 +1024,19 @@ async function mutateWork(work: () => Promise<unknown>, message: string) {
       document.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("#dialogForm input, #dialogForm select, #dialogForm textarea").forEach(input => input.disabled = false);
       document.querySelectorAll<HTMLButtonElement>("#dialogForm button[type=submit]").forEach(b => b.disabled = false);
     }
-    else buttons.filter(b => b.type === "submit").forEach(b => b.disabled = true);
+    else buttons.filter(b => b.type === "submit" || b.hasAttribute("data-area-confirm")).forEach(b => b.disabled = true);
     ($("dialog") as HTMLDialogElement).removeAttribute("aria-busy");
     saving.remove();
+    if (focusName) $("field-name").focus();
   }
 }
+$("dialog").addEventListener("close", () => {
+  clearAreaReview();
+  if (refreshAfterEntry && me && !submitting) {
+    refreshAfterEntry = false;
+    void render();
+  }
+});
 $("dialog").addEventListener("cancel", e => { if (submitting) e.preventDefault(); });
 document.addEventListener("click", async (e) => {
   const target = (e.target as Element).closest<HTMLButtonElement>("button");
@@ -904,7 +1051,7 @@ document.addEventListener("click", async (e) => {
     if (d.retrySave !== undefined && retryOperation) {
       const operation = retryOperation;
       document.querySelectorAll("#retrySave").forEach(node => node.remove());
-      await mutateWork(operation.work, operation.message);
+      await mutateWork(operation.work, operation.message, operation.continueAdding);
       return;
     }
     if (unconfirmed && (d.add !== undefined || d.checkout || d.checkin || d.followup || d.addFollowup !== undefined || d.editShop !== undefined || d.transferShop !== undefined || d.dutyAction || d.convertLead !== undefined || d.leadStatus !== undefined || d.accountAdd !== undefined || d.accountReset || d.accountStatus || d.accountRole)) {
@@ -922,12 +1069,33 @@ document.addEventListener("click", async (e) => {
       ($("dialog") as HTMLDialogElement).close();
       return;
     }
+    if (!demo && supervisor() && (view === "shops" || view === "leads")) {
+      if (d.areaStart !== undefined || d.areaExit !== undefined) {
+        if (unconfirmed) { showError(new Error("Retry the previous save first.")); return; }
+        stopAreaSelection();
+        selectingAreas = d.areaStart !== undefined;
+        await render();
+        return;
+      }
+      if (d.areaAll !== undefined || d.areaClear !== undefined) {
+        if (d.areaAll !== undefined) list.rows.forEach(row=>areaIds.add(row.id));
+        else areaIds.clear();
+        syncAreaSelection();
+        return;
+      }
+      if (d.areaMode) {
+        if (!unconfirmed && !fetching && (d.areaMode === "rename" || areaIds.size)) areaForm(d.areaMode === "rename");
+        return;
+      }
+      if (d.areaConfirm !== undefined) { await confirmArea(); return; }
+    }
     if (d.dutyApply !== undefined) {
       const range = activeDutyRange();
       await applyDutyRange(range.from, range.to);
       return;
     }
     if (d.view) {
+      stopAreaSelection();
       clearTimeout(searchTimer);
       const startVisit = !demo && executive() && d.visitSearch !== undefined;
       if (!filters.forVisit) {
@@ -943,12 +1111,14 @@ document.addEventListener("click", async (e) => {
       return;
     }
     if (d.clearFilters !== undefined) {
+      areaIds.clear();
       clearTimeout(searchTimer);
       filters = { q: "", person: "", area: "", status: "", when: "", from: "", to: "", page: 0, forVisit: filters.forVisit };
       await render();
       return;
     }
     if (d.shop) {
+      stopAreaSelection();
       clearTimeout(searchTimer);
       savedScroll.set(view,window.scrollY);
       selected = d.shop;
@@ -1115,7 +1285,11 @@ document.addEventListener("toggle", (event) => {
 }, true);
 document.addEventListener("input", (e) => {
   const input = e.target as HTMLInputElement;
+  if (formAction === "area-preview" && input.closest("#dialogForm")) clearAreaReview();
   if (input.id === "search") {
+    areaIds.clear();
+    syncAreaSelection();
+    lockAreaRows();
     reads.abort(); epoch++;
     filters.q = input.value;
     filters.page = 0;
@@ -1125,6 +1299,13 @@ document.addEventListener("input", (e) => {
 });
 document.addEventListener("change", (e) => {
   const input = e.target as HTMLSelectElement | HTMLInputElement;
+  if (input.dataset.areaId && selectingAreas && supervisor()) {
+    if ((input as HTMLInputElement).checked) areaIds.add(input.dataset.areaId);
+    else areaIds.delete(input.dataset.areaId);
+    syncAreaSelection();
+    return;
+  }
+  if (input.dataset.filter || input.dataset.rangeDate) { areaIds.clear(); syncAreaSelection(); }
   if (input.dataset.dutyPeriod !== undefined) {
     dutyPeriod = input.value;
     const controls = input.closest(".duty-date-filter");
@@ -1159,6 +1340,11 @@ $("dialogForm").addEventListener("submit", (e) => {
     data = Object.fromEntries(fd) as Record<string, string>;
   const action = formAction, id = formId;
   if (!action) return;
+  if (action === "area-preview") {
+    if (!submitting && !unconfirmed && !areaReview) void reviewArea(data);
+    return;
+  }
+  const continueAdding = action === "customer" && (e as SubmitEvent).submitter?.getAttribute("value") === "another";
   const version = action.startsWith("followup:") ? profile!.followups.find(f => f.id === id)!.version : profile?.shop.version;
   if (action === "transfer" && !window.confirm(`Transfer ${profile!.shop.name} to ${person(data.assignedExecutiveId)}? Existing visits and follow-ups will keep their owners. The transfer and reason will be recorded.`)) return;
   if (action === "followup:cancel" && !window.confirm("Cancel this follow-up? Its history will be kept.")) return;
@@ -1185,6 +1371,15 @@ $("dialogForm").addEventListener("submit", (e) => {
         } : { ...data, assignedExecutiveId: data.assignedExecutiveId || null },
         true,
       );
+      if (continueAdding) {
+        const area = result.shop.area;
+        if (!meta.areas.includes(area)) {
+          meta.areas.push(area);
+          if ($("known-areas")) $("known-areas").append(new Option(area,area));
+        }
+        if (formAction === "customer") $<HTMLInputElement>("field-area").value = area;
+        return;
+      }
       selected = result.shop.id;
       view = customer ? "shops" : "leads";
       if (!demo) {
@@ -1209,7 +1404,7 @@ $("dialogForm").addEventListener("submit", (e) => {
         true,
       );
     }
-  }, action === "customer" ? "Customer saved." : action === "enquiry" ? "Enquiry saved." : action === "checkout" ? "Visit completed and saved." : action === "lead" ? "New shop saved. You can now check in." : action.startsWith("followup") ? "Follow-up saved." : action === "account-add" ? "Staff account created." : action === "account-reset" ? "Password reset. Share it privately." : action === "account-role" ? "Role saved. The staff member has been signed out." : "Shop change saved in record history.");
+  }, action === "customer" ? "Customer saved." : action === "enquiry" ? "Enquiry saved." : action === "checkout" ? "Visit completed and saved." : action === "lead" ? "New shop saved. You can now check in." : action.startsWith("followup") ? "Follow-up saved." : action === "account-add" ? "Staff account created." : action === "account-reset" ? "Password reset. Share it privately." : action === "account-role" ? "Role saved. The staff member has been signed out." : "Shop change saved in record history.", continueAdding);
 });
 window.addEventListener("focus",()=>screenReads.clear());
 window.addEventListener("offline", () =>

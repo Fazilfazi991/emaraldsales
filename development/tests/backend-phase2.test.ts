@@ -22,7 +22,7 @@ test("Phase 2 backend: management changes, independent follow-ups and rollback",
     close: async () => {},
     transaction: (work) => db.transaction((tx) => work({
       query: ((sql: string, args?: unknown[]) => {
-        if (failAudit && sql.startsWith("INSERT INTO audit_events")) {
+        if (failAudit && sql.includes("INSERT INTO audit_events")) {
           failAudit = false;
           throw new Error("Synthetic database write failure");
         }
@@ -286,6 +286,69 @@ test("Phase 2 backend: management changes, independent follow-ups and rollback",
       assert.equal((await request(`/shops/${shopId}/audit?page=-1`, manager)).status, 422);
       assert.equal((await request(`/shops/${foreignShop}/audit`, manager)).status, 404);
       await assert.rejects(() => db.query("DELETE FROM audit_events WHERE organization_id=$1", [fixture.organizationId]), /append-only/);
+    });
+    await t.test("bulk area preview, exact rename, stale versions, rollback and safe replay", async () => {
+      const preview = "/areas/preview", apply = "/areas/apply";
+      const ids = (await db.query<{id:string}>("SELECT id FROM shops WHERE organization_id=$1 AND status='Customer' ORDER BY id LIMIT 5",[fixture.organizationId])).rows.map(r=>r.id);
+      assert.equal(ids.length,5);
+      const selected = {mode:"selected",scope:"customer",ids,newArea:"AL QUSAIS QA"};
+      const before = async () => (await db.query(`SELECT to_jsonb(s)-'area'-'updated_at'-'version' AS record
+        FROM shops s ORDER BY id`)).rows;
+      const history = async () => (await db.query(`SELECT
+        (SELECT jsonb_agg(to_jsonb(v) ORDER BY id) FROM visits v) AS visits,
+        (SELECT jsonb_agg(to_jsonb(f) ORDER BY id) FROM followups f) AS followups`)).rows;
+      await db.query("UPDATE shops SET zoho_contact_id='fixture-reference' WHERE id=$1",[ids[0]]);
+      const original = await before(), activity = await history();
+      const result = await request(preview,admin,selected);
+      assert.equal(result.status,200);
+      assert.equal(result.data.customers,5);
+      assert.equal(result.data.enquiries,0);
+      const payload = {plan:selected,token:result.data.token};
+      for(const [route,body] of [[preview,selected],[apply,payload]] as const) {
+        assert.equal((await request(route,exec,body)).status,403);
+        assert.equal((await request(route,undefined,body)).status,401);
+        assert.equal((await request(route,admin,body,randomUUID(),{"X-CSRF-Token":"wrong"})).status,403);
+      }
+      assert.equal((await request(preview,admin,{...selected,ids:[foreignShop]})).status,409);
+      assert.equal((await request(preview,admin,{...selected,ids:[ids[0],ids[0]]})).status,422);
+      assert.equal((await request(preview,admin,{...selected,newArea:"  "})).status,422);
+      assert.equal((await request(apply,manager,payload)).status,409);
+      assert.equal((await request(apply,admin,{...payload,plan:{...selected,newArea:"Substitution"}})).status,409);
+      await db.query("UPDATE shops SET version=version+1 WHERE id=$1",[ids[1]]);
+      assert.equal((await request(apply,admin,payload)).status,409);
+      payload.token = (await request(preview,admin,selected)).data.token;
+      const key = randomUUID();
+      failAudit = true;
+      assert.equal((await request(apply,admin,payload,key)).status,500);
+      const matching = async (area:string) => (await request("/shops?area="+encodeURIComponent(area),manager)).data.total;
+      assert.equal(await matching(selected.newArea),0);
+      const results = await Promise.all([request(apply,admin,payload,key),request(apply,admin,payload,key)]);
+      assert.deepEqual(results.map(r=>r.status),[200,200]);
+      assert.equal(results[0].data.total,5);
+      assert.deepEqual(results[0].data,results[1].data);
+      assert.equal(await matching(selected.newArea),5);
+      assert.equal((await request(apply,admin,payload)).status,409);
+      assert.deepEqual(await before(),original);
+      const events = (await db.query<any>("SELECT * FROM audit_events WHERE action='shop.area.bulk' ORDER BY entity_id")).rows;
+      assert.deepEqual(events.map(r=>r.entity_id),ids);
+      assert.ok(events.every(r=>r.actor_id===admin.actor.id && r.details.batchId===results[0].data.batchId &&
+        r.details.previousArea && r.details.newArea===selected.newArea && r.happened_at));
+      const rename = {mode:"rename",scope:"both",oldArea:selected.newArea,newArea:"Al Qusais QA"};
+      const prior = (await request(preview,manager,rename)).data;
+      for(let i=0;i<2;i++) assert.equal((await request("/leads",admin,{name:"Area fixture "+i,area:selected.newArea})).status,200);
+      assert.equal((await request(apply,manager,{plan:rename,token:prior.token})).status,409);
+      assert.equal((await request(preview,manager,{...rename,scope:"lead"})).data.total,2);
+      assert.equal((await request(preview,manager,{...rename,scope:"customer"})).data.total,5);
+      const next=(await request(preview,manager,rename)).data;
+      assert.deepEqual([next.total,next.customers,next.enquiries],[7,5,2]);
+      const done=await request(apply,manager,{plan:rename,token:next.token});
+      assert.equal(done.status,200);
+      assert.deepEqual([done.data.total,done.data.customers,done.data.enquiries],[7,5,2]);
+      assert.equal(await matching(rename.oldArea),0);
+      assert.equal(await matching(rename.newArea),7);
+      assert.deepEqual(await history(),activity);
+      const log = (await request("/shops/"+ids[0]+"/audit",admin)).data.rows;
+      assert.ok(log.some((r:any)=>r.actor_id===manager.actor.id && r.details.previousArea===rename.oldArea && r.details.newArea===rename.newArea));
     });
     await t.test("changed membership is checked inside the mutation transaction", async () => {
       const crm = new CRM(db, settings);

@@ -14,18 +14,19 @@ import { config, type Config } from "./config.js";
 import { readSession, login, hashToken } from "./auth.js";
 import {Administration} from "./admin.js";
 import { CRM, audit } from "./service.js";
+import { applyArea, previewArea } from "./area-changes.js";
 import { Reports, type ReportKind } from "./reports.js";
 import { Fault, type DutyAction } from "./domain.js";
 
-async function jsonBody(req: IncomingMessage) {
+async function jsonBody(req: IncomingMessage, limit = 32768) {
   if (!req.headers["content-type"]?.startsWith("application/json"))
     throw new Fault(415, "JSON_REQUIRED", "Use application/json.");
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 32768)
-      throw new Fault(413, "TOO_LARGE", "Request exceeds 32KB.");
+    if (size > limit)
+      throw new Fault(413, "TOO_LARGE", "Request exceeds " + limit / 1024 + "KB.");
     chunks.push(chunk);
   }
   try {
@@ -181,6 +182,11 @@ export function requestHandler(db: Database, settings: Config): RequestListener 
           COALESCE((SELECT jsonb_agg(to_jsonb(t) ORDER BY t.name) FROM (SELECT u.id,u.name,m.role FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.organization_id=$1 AND u.active) t),'[]'::jsonb) AS team,
           COALESCE((SELECT jsonb_agg(a.area ORDER BY a.area) FROM (SELECT DISTINCT area FROM shops WHERE organization_id=$1) a),'[]'::jsonb) AS areas`,[actor.organizationId])).rows[0];
         await send(200,data);return;
+      }
+      if (method === "POST" && (path === "/api/areas/preview" || path === "/api/areas/apply")) {
+        const body = await jsonBody(req, 256 * 1024);
+        await send(200, path.endsWith("/preview") ? await previewArea(crm,actor,body) : await applyArea(crm,actor,key,body));
+        return;
       }
       if (path === "/api/shops" && method === "GET") {
         await send(200, await crm.listShops(actor, url.searchParams));
