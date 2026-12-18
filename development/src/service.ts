@@ -21,6 +21,7 @@ import {
   checkinInput,
   checkoutInput,
   leadInput,
+  shopCreationInput,
   followupInput,
   management,
   shopUpdateInput,
@@ -499,8 +500,8 @@ export class CRM {
     });
   }
   lead(actor: Actor, key: string | undefined, body: unknown) {
-    executive(actor);
-    const data = leadInput.parse(body);
+    if (actor.role !== "executive") management(actor);
+    const data = (actor.role === "executive" ? leadInput : shopCreationInput).parse(body);
     if (actor.role === "executive" && data.assignedExecutiveId !== actor.id)
       throw new Fault(
         403,
@@ -511,18 +512,24 @@ export class CRM {
       executive(actor);
       requirePolicy(this.config.visitPolicy, "Visit recording", "approved-v2");
     }
-    return this.mutate(actor, key, "lead", data, async (tx) => {
-      await one(
-        tx,
-        `SELECT user_id FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organization_id=$1 AND m.user_id=$2 AND m.role='executive' AND u.active`,
-        [actor.organizationId, data.assignedExecutiveId],
-        "Choose an active executive.",
-      );
+    return this.insertShop(actor, key, "New Lead", data);
+  }
+  customer(actor: Actor, key: string | undefined, body: unknown) {
+    management(actor);
+    const data = shopCreationInput.parse(body);
+    if (data.checkIn) throw new Fault(403, "FORBIDDEN", "Creating a customer cannot start a visit.");
+    return this.insertShop(actor, key, "Customer", data);
+  }
+  private insertShop(actor: Actor, key: string | undefined, status: "Customer" | "New Lead", data: z.infer<typeof shopCreationInput>) {
+    const customer = status === "Customer";
+    return this.mutate(actor, key, customer ? "customer" : "lead", data, async (tx) => {
+      if (data.assignedExecutiveId)
+        await this.activeExecutive(tx, actor, data.assignedExecutiveId);
       const id = randomUUID();
       const shop = await one(
         tx,
         `INSERT INTO shops(id,organization_id,name,contact,phone,area,location,notes,status,assigned_executive_id,created_by)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,'New Lead',$9,$10) RETURNING *`,
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
         [
           id,
           actor.organizationId,
@@ -532,11 +539,13 @@ export class CRM {
           data.area,
           data.location,
           data.notes,
+          status,
           data.assignedExecutiveId,
           actor.id,
         ],
       );
-      await audit(tx, actor, "shop.discover", "shop", id, {
+      await audit(tx, actor, customer ? "customer.create" : actor.role === "executive" ? "shop.discover" : "lead.create", "shop", id, {
+        status,
         assignedExecutiveId: data.assignedExecutiveId,
       });
       const visit = data.checkIn

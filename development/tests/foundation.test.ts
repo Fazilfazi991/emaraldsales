@@ -192,7 +192,7 @@ test("Emerald foundation: domain, authenticated HTTP API and disk PostgreSQL", a
         assert.equal((await request("/accounts", manager)).status, 403);
         assert.equal((await request("/accounts", ahmed)).status, 403);
         assert.equal((await request("/accounts", admin)).status, 200);
-        assert.equal((await request("/leads", manager, {})).status, 403);
+        assert.equal((await request("/leads", manager, {})).status, 422);
       },
     );
     await t.test(

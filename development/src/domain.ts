@@ -59,19 +59,20 @@ export const checkoutInput = z
     followUpDate: calendarDate.nullable().default(null),
   })
   .strict();
-export const leadInput = z
+export const shopCreationInput = z
   .object({
     name: text(160).min(1),
-    contact: text(120),
-    phone: text(40).regex(/^[+\d ()-]*$/),
+    contact: text(120).default(""),
+    phone: text(40).regex(/^[+\d ()-]*$/).default(""),
     area: text(100).min(1),
-    location: text(300),
-    notes: text(5000),
-    assignedExecutiveId: z.string().uuid(),
+    location: text(300).default(""),
+    notes: text(5000).default(""),
+    assignedExecutiveId: z.string().uuid().nullable().default(null),
     checkIn: z.boolean().default(false),
     gps: locationInput.default({ availability: "not_requested" }),
   })
   .strict();
+export const leadInput = shopCreationInput.extend({ assignedExecutiveId: z.string().uuid() });
 export const followupInput = z.discriminatedUnion("action", [
   z
     .object({

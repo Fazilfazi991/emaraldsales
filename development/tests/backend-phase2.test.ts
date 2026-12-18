@@ -150,6 +150,73 @@ test("Phase 2 backend: management changes, independent follow-ups and rollback",
       assert.equal((await request(`/followups/${followupId}/assign`, exec, { version: 1, ownerId: second.actor.id, reason: "Unauthorized." })).status, 403);
       assert.equal((await request(`/followups/${followupId}/assign`, manager, { version: 1, ownerId: second.actor.id, reason: " " })).status, 422);
     });
+    await t.test("Admin and Sales Manager create both record types once with correct assignment, counts and audit", async () => {
+      const before = (await request("/admin/overview", admin)).data;
+      const original = await profile();
+      for (const auth of [admin, manager]) {
+        for (const [route, kind, status] of [["/customers", "customer", "Customer"], ["/leads", "lead", "New Lead"]]) {
+          const key = randomUUID();
+          const body = {name: "Fixture " + auth.actor.role + " " + kind, area:"Dubai", contact:"Test Contact",
+            phone:"000123", notes:"Private note", assignedExecutiveId:exec.actor.id};
+          const results = await Promise.all([request(route, auth, body, key), request(route, auth, body, key)]);
+          assert.deepEqual(results.map(r => r.status), [200, 200]);
+          assert.deepEqual(results[0].data, results[1].data);
+          assert.equal(results[0].data.visit, null);
+          const {shop} = results[0].data;
+          assert.equal(shop.created_by, auth.actor.id);
+          assert.equal(shop.organization_id, fixture.organizationId);
+          assert.equal(shop.status, status);
+          assert.equal(shop.assigned_executive_id, exec.actor.id);
+          assert.ok(Date.parse(shop.created_at));
+          const find = async (type:string) => (await request("/shops?" + new URLSearchParams({kind:type,q:body.name}), manager)).data;
+          assert.deepEqual((await find(kind)).rows.map((s:any)=>s.id), [shop.id]);
+          assert.equal((await find(kind === "customer" ? "lead" : "customer")).total, 0);
+          const saved = (await request("/shops/"+shop.id, exec)).data;
+          assert.equal(saved.shop.notes, body.notes);
+          assert.deepEqual(saved.visits, []);
+          assert.equal((await request("/shops/"+shop.id, second)).status, kind === "customer" ? 200 : 404);
+          const history = (await request("/shops/"+shop.id+"/audit", manager)).data.rows;
+          assert.equal(history.length,1);
+          assert.equal(history[0].actor_id,auth.actor.id);
+          assert.equal(history[0].action,kind+".create");
+          assert.deepEqual(history[0].details,{status,assignedExecutiveId:exec.actor.id});
+          assert.equal((await request(route,auth,{...body,name:"Changed"},key)).status,409);
+          assert.equal((await request(route==="/customers"?"/leads":"/customers",auth,body,key)).status,409);
+        }
+      }
+      const after = (await request("/admin/overview",admin)).data;
+      const summary = (await request("/dashboard?summary=true",manager)).data.metrics;
+      assert.equal(after.customers,before.customers+2);
+      assert.equal(after.enquiries,before.enquiries+2);
+      assert.equal(summary.customers, after.customers);
+      assert.equal(summary.enquiries, after.enquiries);
+      assert.deepEqual(await profile(), original);
+    });
+    await t.test("creation enforces role, assignment, validation, CSRF and atomic retry", async () => {
+      const body = {name:"Unassigned synthetic record",area:"Test"};
+      assert.equal((await request("/customers",exec,{...body,assignedExecutiveId:exec.actor.id})).status,403);
+      assert.equal((await request("/leads",exec,{...body,assignedExecutiveId:second.actor.id})).status,403);
+      assert.equal((await request("/leads",exec,{...body,assignedExecutiveId:null})).status,422);
+      for (const route of ["/customers","/leads"]) {
+        assert.equal((await request(route,undefined,body)).status,401);
+        assert.equal((await request(route,manager,body,randomUUID(),{"X-CSRF-Token":"wrong"})).status,403);
+        assert.equal((await request(route,admin,{...body,checkIn:true})).status,403);
+        for (const assignedExecutiveId of [foreignExec,inactiveExec,manager.actor.id,admin.actor.id]) {
+          assert.equal((await request(route,manager,{...body,assignedExecutiveId})).data.error.code,"INVALID_EXECUTIVE");
+        }
+        for (const bad of [{name:" "},{area:" "},{phone:"bad"},{status:"Customer"},{created_by:exec.actor.id},{organization_id:foreignOrg}])
+          assert.equal((await request(route,admin,{...body,...bad})).status,422);
+        const key = randomUUID();
+        const before = (await request("/shops",manager)).data.total;
+        failAudit = true;
+        assert.equal((await request(route,manager,body,key)).status,500);
+        assert.equal((await request("/shops",manager)).data.total,before);
+        const saved = await request(route,manager,body,key);
+        assert.equal(saved.status,200);
+        assert.equal(saved.data.shop.assigned_executive_id,null);
+        assert.equal((await request("/shops",manager)).data.total,before+1);
+      }
+    });
     await t.test("concurrent management assignment has one winner; old owner cannot change reassigned follow-up", async () => {
       const body = { version: 1, ownerId: second.actor.id, reason: "Approved cover during leave." };
       const replies = await Promise.all([request(`/followups/${followupId}/assign`, manager, body), request(`/followups/${followupId}/assign`, admin, body)]);

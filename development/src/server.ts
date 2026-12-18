@@ -224,6 +224,10 @@ export function requestHandler(db: Database, settings: Config): RequestListener 
         );
         return;
       }
+      if (path === "/api/customers" && method === "POST") {
+        await send(200, await crm.customer(actor, key, await jsonBody(req)));
+        return;
+      }
       if (path === "/api/leads" && method === "POST") {
         await send(200, await crm.lead(actor, key, await jsonBody(req)));
         return;

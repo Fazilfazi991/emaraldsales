@@ -17,6 +17,7 @@ test("delivery staff can record their own duty but cannot access CRM records or 
     assert.equal(login.status,200); const csrf=(await login.json()).csrf, cookie=login.headers.get("set-cookie")!.split(";")[0];
     const req=async(path:string,body?:unknown)=>fetch(`${cfg.origin}/api${path}`,{method:body===undefined?"GET":"POST",headers:{Origin:cfg.origin,Cookie:cookie,"X-CSRF-Token":csrf,...(body===undefined?{}:{"Content-Type":"application/json","Idempotency-Key":randomUUID()})},body:body===undefined?undefined:JSON.stringify(body)});
     for(const path of ["/shops","/dashboard","/reports/activity","/collections"]) assert.equal((await req(path)).status,403);
+    for(const path of ["/customers","/leads"]) assert.equal((await req(path,{name:"Blocked",area:"Test"})).status,403);
     assert.equal((await req("/metadata")).status,200);
     const m=await (await req("/metadata")).json(); assert.equal(m.team.length,1); assert.equal(m.team[0].id,id); assert.deepEqual(m.areas,[]);
     const start=await (await req("/duty/start",{expectedSessionId:null})).json(); assert.equal(start.state,"on");

@@ -434,7 +434,8 @@ function renderShops() {
       !demo && executive() && view === "shops"
         ? "Search customers and your assigned enquiries by shop name, mobile, contact or area."
         : "Search your shop network. Open a shop to review every past visit.",
-      executive() ? button("＋ Add New Shop", "data-add", true) : "",
+      executive() ? button("＋ Add New Shop", "data-add", true)
+        : !demo && supervisor() ? button(view === "leads" ? "+ Add Enquiry" : "+ Add Customer", "data-add", true) : "",
     ) +
     panel(
       demo && view === "shops" ? "All shops" : title,
@@ -482,7 +483,7 @@ function renderProfile() {
           true,
         );
   const pending = followups.filter((f) => f.status === "pending");
-  return `${button("← Back to list", "data-back")}${heading("Shop record", "Shop profile", `${h(s.area)} · ${s.synthetic ? "Synthetic review record" : "Field discovery"}`)}<section class="panel"><div class="panel-body"><div class="hero-shop"><div><p class="eyebrow">${s.status === "Customer" ? "Shop profile" : "Field discovery · Lead"}</p><h2>${h(s.name)}</h2><p>${h(s.contact)} · <a href="tel:${h(s.phone.replace(/[^+\d]/g, ""))}">${h(s.phone)}</a></p><p>⌖ ${h(s.location || s.area)}</p></div><div class="shop-primary">${checkAction}<a class="followup-jump" href="#shop-followups">Follow-ups${pending.length ? ` (${pending.length} pending)` : ""} ↓</a></div></div><div class="grid-two section">${fact("ASSIGNED EXECUTIVE", person(s.assigned_executive_id))}${fact("SHOP STATUS", s.status)}${fact("LAST VISIT", date(visits[0]?.checked_in_at))}${fact("NEXT FOLLOW-UP", date(pending.map((f) => f.due_date).sort()[0]))}</div><div class="summary-strip section"><span><b>${visits.length}</b> total visits</span><span><b>${visits.filter((v) => businessDay(v.checked_in_at) === serverDay).length}</b> today</span><span>Added by ${h(person(s.created_by))}</span></div></div></section><div class="profile-main section"><div class="profile-history">${panel("Visit history", `${visits.length} recorded visits · Most recent first`, `<div class="panel-body visit-history">${visits.map(timeline).join("") || '<div class="empty">No visits yet. Check in to record the first visit.</div>'}</div>`)}</div><aside class="stack profile-sidebar">${panel("Shop information", "Shared context for every field visit", `<div class="panel-body grid-two">${fact("Contact person", s.contact)}${fact("Mobile", s.phone)}${fact("Area", s.area)}${fact("Added to CRM", date(s.created_at))}${fact("Notes", s.notes)}</div>`)}${panel("Follow-ups", "Each item keeps its own owner and visit", `<div class="panel-body">${executive() && visitEnabled() && visits.some(v => v.visitor_id === me.actor.id && v.lifecycle === "completed") ? button("Add follow-up", "data-add-followup") : ""}${followups.map((f) => `<article class="followup-item"><strong>${date(f.due_date)}</strong> ${badge(f.status)}<p class="subheading">${h(person(f.owner_id))} · Visit ${date(visits.find((v) => v.id === f.visit_id)?.checked_in_at)}</p>${f.status === "pending" && f.owner_id === me.actor.id && executive() && visitEnabled() ? `<div class="actions section">${button("Complete", `data-followup="${f.id}" data-action="complete"`)}${button("Reschedule", `data-followup="${f.id}" data-action="reschedule"`)}${button("Cancel", `data-followup="${f.id}" data-action="cancel"`)}</div>` : f.status === "pending" && supervisor() && visitEnabled() ? `<div class="actions section">${button("Assign executive", `data-followup="${f.id}" data-action="assign"`)}</div>` : ""}</article>`).join("") || '<p class="empty">Set an optional date when completing your visit.</p>'}</div>`, "shop-followups") }${panel("Record history", "Who changed this shop and when", `<div class="panel-body">${button("View record history", "data-audit")}${supervisor() ? `<details class="section"><summary>Manage shop</summary><p class="help">Changes need a reason and stay in record history.</p><div class="actions section">${button("Edit shop details", "data-edit-shop")}${button("Transfer shop", "data-transfer-shop")}</div></details>` : ""}</div>`)}</aside></div>`;
+  return `${button("← Back to list", "data-back")}${heading("Shop record", "Shop profile", `${h(s.area)} · ${s.synthetic ? "Synthetic review record" : s.status === "Customer" ? "Customer" : "Enquiry"}`)}<section class="panel"><div class="panel-body"><div class="hero-shop"><div><p class="eyebrow">${s.status === "Customer" ? "Shop profile" : "Enquiry"}</p><h2>${h(s.name)}</h2><p>${h(s.contact)}${s.contact && s.phone ? " · " : ""}${s.phone ? `<a href="tel:${h(s.phone.replace(/[^+\d]/g, ""))}">${h(s.phone)}</a>` : ""}</p><p>⌖ ${h(s.location || s.area)}</p></div><div class="shop-primary">${checkAction}<a class="followup-jump" href="#shop-followups">Follow-ups${pending.length ? ` (${pending.length} pending)` : ""} ↓</a></div></div><div class="grid-two section">${fact("ASSIGNED EXECUTIVE", person(s.assigned_executive_id))}${fact("SHOP STATUS", s.status)}${fact("LAST VISIT", date(visits[0]?.checked_in_at))}${fact("NEXT FOLLOW-UP", date(pending.map((f) => f.due_date).sort()[0]))}</div><div class="summary-strip section"><span><b>${visits.length}</b> total visits</span><span><b>${visits.filter((v) => businessDay(v.checked_in_at) === serverDay).length}</b> today</span><span>Added by ${h(person(s.created_by))}</span></div></div></section><div class="profile-main section"><div class="profile-history">${panel("Visit history", `${visits.length} recorded visits · Most recent first`, `<div class="panel-body visit-history">${visits.map(timeline).join("") || (executive() ? '<div class="empty">No visits yet. Check in to record the first visit.</div>' : '<div class="empty">No visits yet.</div>')}</div>`)}</div><aside class="stack profile-sidebar">${panel("Shop information", "Shared context for every field visit", `<div class="panel-body grid-two">${fact("Contact person", s.contact)}${fact("Mobile", s.phone)}${fact("Area", s.area)}${fact("Added to CRM", date(s.created_at))}${fact("Notes", s.notes)}</div>`)}${panel("Follow-ups", "Each item keeps its own owner and visit", `<div class="panel-body">${executive() && visitEnabled() && visits.some(v => v.visitor_id === me.actor.id && v.lifecycle === "completed") ? button("Add follow-up", "data-add-followup") : ""}${followups.map((f) => `<article class="followup-item"><strong>${date(f.due_date)}</strong> ${badge(f.status)}<p class="subheading">${h(person(f.owner_id))} · Visit ${date(visits.find((v) => v.id === f.visit_id)?.checked_in_at)}</p>${f.status === "pending" && f.owner_id === me.actor.id && executive() && visitEnabled() ? `<div class="actions section">${button("Complete", `data-followup="${f.id}" data-action="complete"`)}${button("Reschedule", `data-followup="${f.id}" data-action="reschedule"`)}${button("Cancel", `data-followup="${f.id}" data-action="cancel"`)}</div>` : f.status === "pending" && supervisor() && visitEnabled() ? `<div class="actions section">${button("Assign executive", `data-followup="${f.id}" data-action="assign"`)}</div>` : ""}</article>`).join("") || '<p class="empty">Set an optional date when completing your visit.</p>'}</div>`, "shop-followups") }${panel("Record history", "Who changed this shop and when", `<div class="panel-body">${button("View record history", "data-audit")}${supervisor() ? `<details class="section"><summary>Manage shop</summary><p class="help">Changes need a reason and stay in record history.</p><div class="actions section">${button("Edit shop details", "data-edit-shop")}${button("Transfer shop", "data-transfer-shop")}</div></details>` : ""}</div>`)}</aside></div>`;
 }
 function currentDuty() {
   const s = duty.sessions.find(
@@ -776,6 +777,24 @@ function leadForm() {
     submit("Save New Shop"),
   );
 }
+function createRecordForm(customer: boolean) {
+  const label = customer ? "Customer" : "Enquiry";
+  const choices: [string, string][] = [["", "Unassigned"]];
+  for (const member of meta.team) {
+    if (member.role === "executive") choices.push([member.id, member.name]);
+  }
+  formAction = customer ? "customer" : "enquiry";
+  dialog("Add " + label, "Name and area are required.",
+    '<div class="form-grid">' +
+    field("name", label + " / Shop Name", "text", true) +
+    field("area", "Area", "text", true) +
+    field("contact", "Contact Person") +
+    field("phone", customer ? "Phone Number" : "Phone / WhatsApp", "tel") +
+    (customer ? field("location", "Location / Address") : "") +
+    field("assignedExecutiveId", "Assigned Sales Executive", "select", false, "", choices) +
+    field("notes", "Notes", "textarea") + "</div>",
+    submit("Save " + label));
+}
 function shopManagementForm(transfer: boolean) {
   const s = profile!.shop;
   formAction = transfer ? "transfer" : "shop-update";
@@ -793,7 +812,7 @@ function addFollowupForm() {
 async function auditHistory(page = 0) {
   const result = await api(`/shops/${profile!.shop.id}/audit?page=${page}`);
   formAction = "";
-  const labels: Record<string, string> = {"shop.update":"Shop details changed", "shop.transfer":"Shop transferred", "followup.assign":"Follow-up assigned", "followup.create":"Follow-up added", "followup.complete":"Follow-up completed", "followup.reschedule":"Follow-up rescheduled", "followup.cancel":"Follow-up cancelled", "visit.checkin":"Visit check-in", "visit.checkout":"Visit completed", "shop.create":"Shop created"};
+  const labels: Record<string, string> = {"customer.create":"Customer created", "lead.create":"Enquiry created", "shop.discover":"Enquiry created", "shop.update":"Shop details changed", "shop.transfer":"Shop transferred", "followup.assign":"Follow-up assigned", "followup.create":"Follow-up added", "followup.complete":"Follow-up completed", "followup.reschedule":"Follow-up rescheduled", "followup.cancel":"Follow-up cancelled", "visit.checkin":"Visit check-in", "visit.checkout":"Visit completed", "shop.create":"Shop created"};
   const rows = result.rows.map((row: Row) => `<article class="followup-item"><strong>${h(labels[row.action] ?? String(row.action).replaceAll(".", " "))}</strong><p>${h(row.actor_name)} · ${date(row.happened_at)} ${time(row.happened_at)}</p>${row.details?.reason ? `<p>${h(row.details.reason)}</p>` : ""}</article>`).join("");
   dialog("Record history", profile!.shop.name, rows || '<p class="empty">No changes recorded yet.</p>', button("Previous", `data-audit-page="${page - 1}" ${page === 0 ? "disabled" : ""}`) + button("Next", `data-audit-page="${page + 1}" ${(page + 1) * result.pageSize >= result.total ? "disabled" : ""}`) + button("Close", "data-dismiss"));
 }
@@ -970,7 +989,24 @@ document.addEventListener("click", async (e) => {
       return;
     }
     if (d.add !== undefined) {
-      leadForm();
+      clearTimeout(searchTimer);
+      if (executive()) leadForm();
+      else if (!demo && supervisor() && (view === "shops" || view === "leads")) {
+        // Refresh the roster in case an account changed since sign-in.
+        const ticket = epoch;
+        const label = target.textContent;
+        target.disabled = true;
+        target.textContent = "Opening…";
+        try {
+          const metadata = await api("/metadata", undefined, false, reads.signal);
+          if (ticket !== epoch || !target.isConnected) return;
+          meta = metadata;
+          createRecordForm(view === "shops");
+        } finally {
+          target.disabled = false;
+          target.textContent = label;
+        }
+      }
       return;
     }
     if (d.accountAdd !== undefined && !demo && me.actor.role==="admin") {
@@ -1137,21 +1173,22 @@ $("dialogForm").addEventListener("submit", (e) => {
         },
         true,
       );
-    if (action === "lead") {
+    if (action === "lead" || action === "customer" || action === "enquiry") {
+      const customer = action === "customer";
       const result = await api(
-        "/leads",
-        {
+        customer ? "/customers" : "/leads",
+        action === "lead" ? {
           ...data,
           assignedExecutiveId: me.actor.id,
           checkIn: false,
           gps: { availability: "not_requested" },
-        },
+        } : { ...data, assignedExecutiveId: data.assignedExecutiveId || null },
         true,
       );
       selected = result.shop.id;
-      view = "leads";
+      view = customer ? "shops" : "leads";
       if (!demo) {
-        // Back to list should find the saved enquiry even after an unrelated search.
+        // Back to list should find the saved record even after an unrelated search.
         filters = {q:result.shop.name, person:"", area:"", status:"", when:"", from:"", to:"", page:0};
         savedScroll.set(view,0);
         if (!meta.areas.includes(result.shop.area)) meta.areas.push(result.shop.area);
@@ -1172,7 +1209,7 @@ $("dialogForm").addEventListener("submit", (e) => {
         true,
       );
     }
-  }, action === "checkout" ? "Visit completed and saved." : action === "lead" ? "New shop saved. You can now check in." : action.startsWith("followup") ? "Follow-up saved." : action === "account-add" ? "Staff account created." : action === "account-reset" ? "Password reset. Share it privately." : action === "account-role" ? "Role saved. The staff member has been signed out." : "Shop change saved in record history.");
+  }, action === "customer" ? "Customer saved." : action === "enquiry" ? "Enquiry saved." : action === "checkout" ? "Visit completed and saved." : action === "lead" ? "New shop saved. You can now check in." : action.startsWith("followup") ? "Follow-up saved." : action === "account-add" ? "Staff account created." : action === "account-reset" ? "Password reset. Share it privately." : action === "account-role" ? "Role saved. The staff member has been signed out." : "Shop change saved in record history.");
 });
 window.addEventListener("focus",()=>screenReads.clear());
 window.addEventListener("offline", () =>
