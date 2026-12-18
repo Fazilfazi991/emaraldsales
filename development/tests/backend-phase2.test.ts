@@ -350,6 +350,41 @@ test("Phase 2 backend: management changes, independent follow-ups and rollback",
       const log = (await request("/shops/"+ids[0]+"/audit",admin)).data.rows;
       assert.ok(log.some((r:any)=>r.actor_id===manager.actor.id && r.details.previousArea===rename.oldArea && r.details.newArea===rename.newArea));
     });
+    await t.test("edit multiple area names together without cascading or overwriting a changed profile", async () => {
+      const a = (await request("/customers",admin,{name:"First fixture",area:"Fixture North"})).data.shop;
+      const b = (await request("/leads",manager,{name:"Second fixture",area:"Fixture East"})).data.shop;
+      const plan = {mode:"names",scope:"both",names:[
+        {oldArea:a.area,newArea:b.area},{oldArea:b.area,newArea:"Fixture West"}]};
+      const preview = async () => (await request("/areas/preview",manager,plan)).data;
+      const check = await preview();
+      assert.equal(check.total,2);
+      assert.equal(check.changes[0].customers,1);
+      assert.equal(check.changes[1].enquiries,1);
+      assert.equal((await request("/areas/preview",exec,plan)).status,403);
+      assert.equal((await request("/areas/preview",manager,{...plan,names:[plan.names[0],plan.names[0]]})).status,422);
+      await db.query("UPDATE shops SET phone='000 / 111 ext. 45',zoho_contact_id='original-ref',area='' WHERE id=$1",[a.id]);
+      const edit = {version:a.version,location:"Updated synthetic address",reason:"Correct address"};
+      assert.equal((await request("/shops/"+a.id+"/update",exec,edit)).status,403);
+      const saved = await request("/shops/"+a.id+"/update",admin,edit);
+      assert.equal(saved.status,200);
+      assert.equal(saved.data.shop.phone,"000 / 111 ext. 45");
+      assert.equal(saved.data.shop.zoho_contact_id,"original-ref");
+      assert.equal(saved.data.shop.area,"");
+      assert.equal((await request("/shops/"+a.id+"/update",admin,edit)).status,409);
+      await request("/shops/"+a.id+"/update",manager,{version:saved.data.shop.version,area:a.area,reason:"Set area"});
+      assert.equal((await request("/areas/apply",manager,{plan,token:check.token})).status,409);
+      const get = async (id:string) => (await request("/shops/"+id,manager)).data.shop;
+      assert.equal((await get(b.id)).area,b.area);
+      const payload = {plan,token:(await preview()).token};
+      const key = randomUUID();
+      const done = await request("/areas/apply",manager,payload,key);
+      assert.equal(done.status,200);
+      assert.equal(done.data.total,2);
+      assert.deepEqual((await request("/areas/apply",manager,payload,key)).data,done.data);
+      assert.equal((await get(a.id)).area,b.area);
+      assert.equal((await get(a.id)).location,edit.location);
+      assert.equal((await get(b.id)).area,"Fixture West");
+    });
     await t.test("changed membership is checked inside the mutation transaction", async () => {
       const crm = new CRM(db, settings);
       await db.query("UPDATE memberships SET role='executive' WHERE user_id=$1", [manager.actor.id]);

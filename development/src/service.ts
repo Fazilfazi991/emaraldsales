@@ -245,7 +245,9 @@ export class CRM {
       const before = await one(tx, "SELECT * FROM shops WHERE organization_id=$1 AND id=$2 FOR UPDATE", [actor.organizationId, id]);
       if (before.version !== data.version)
         throw new Fault(409, "STALE_RECORD", "Shop details changed. Refresh before editing.");
-      const shop = await one(tx, `UPDATE shops SET name=$3,contact=$4,phone=$5,area=$6,location=$7,notes=$8,version=version+1,updated_at=now() WHERE organization_id=$1 AND id=$2 RETURNING *`, [actor.organizationId, id, data.name, data.contact, data.phone, data.area, data.location, data.notes]);
+      const shop = await one(tx, `UPDATE shops SET name=$3,contact=$4,phone=$5,area=$6,location=$7,notes=$8,version=version+1,updated_at=now() WHERE organization_id=$1 AND id=$2 RETURNING *`,
+        [actor.organizationId, id, data.name ?? before.name, data.contact ?? before.contact,
+          data.phone ?? before.phone, data.area ?? before.area, data.location ?? before.location, data.notes ?? before.notes]);
       const changedFields = ["name", "contact", "phone", "area", "location", "notes"].filter(field => before[field] !== shop[field]);
       await audit(tx, actor, "shop.update", "shop", id, { changedFields, beforeVersion: before.version, afterVersion: shop.version, reason: auditReason(data.reason) });
       return { shop };

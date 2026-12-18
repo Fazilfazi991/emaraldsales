@@ -154,7 +154,9 @@ try {
         },{times:1});
         await modal.locator("[data-area-confirm]").click();
         if (loseRename) await modal.locator("[data-retry-save]").click();
-        await page.locator('[data-label="AREA"]').filter({hasText:originalArea}).waitFor();
+        await modal.waitFor({state:"hidden"});
+        await page.locator("[data-area-start]").waitFor();
+        assert.equal(await page.locator('[data-label="AREA"]').innerText(),originalArea);
         const areaOptions = await page.locator('[data-filter="area"] option').allTextContents();
         assert.ok(areaOptions.includes(originalArea) && !areaOptions.includes(nextArea));
         const moved = await db.query("SELECT id FROM shops WHERE area=$1",[originalArea]);
@@ -210,9 +212,46 @@ try {
           await page.locator(".results").filter({hasText:/^1 (shops|leads)$/}).waitFor();
           await page.getByRole("button",{name,exact:true}).click();
           await page.getByText("Fixture discussion",{exact:true}).waitFor();
-          if (customer) await page.getByText(/Test address/).waitFor();
+          if (customer) await page.getByText("Test address",{exact:true}).waitFor();
+          await page.getByRole("button",{name:"Edit "+label,exact:true}).click();
+          const address = "Updated address "+name;
+          await form.getByLabel("Location / Address").fill(address);
+          await form.getByLabel("Reason for this change").fill("Correct address");
+          await form.getByRole("button",{name:"Save Changes",exact:true}).click();
+          await page.getByText(address,{exact:true}).waitFor();
+          await page.reload();
+          await nav(view);
+          await page.locator("#search").fill(name);
+          await page.getByRole("button",{name,exact:true}).click();
+          await page.getByText(address,{exact:true}).waitFor();
+          await page.locator("[data-audit]").click();
+          await form.getByText("Shop details changed",{exact:true}).waitFor();
+          await form.locator("[data-dismiss]").first().click();
           console.log("PASS",role,width,label,"saved, assigned, audited, reopened",lost?"after lost response":"");
         }
+      }
+      if (role==="admin" || role==="manager") {
+        const prefix = "Batch "+role+" "+width;
+        const original = prefix+" NORTH";
+        const second = prefix+" EAST";
+        await db.query("UPDATE shops SET area=$1 WHERE name=$2",[second,prefix+" Enquiry"]);
+        await nav("shops");
+        await page.getByRole("button",{name:"Edit Area Names",exact:true}).click();
+        const form = page.locator("#dialog[open]");
+        await form.getByLabel("Find an area").fill(original);
+        await form.getByLabel("New name for "+original,{exact:true}).fill(prefix+" North");
+        await form.getByLabel("Find an area").fill(second);
+        await form.getByLabel("New name for "+second,{exact:true}).fill(prefix+" East");
+        assert.ok(await form.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+        await form.getByText("Preview changes",{exact:true}).click();
+        await form.getByText("6 to update · 5 customers · 1 enquiry").waitFor();
+        await form.locator("[data-area-confirm]").click();
+        await form.waitFor({state:"hidden"});
+        await page.locator("[data-area-names]").waitFor();
+        const areas=await page.locator('[data-filter="area"] option').allTextContents();
+        assert.ok(areas.includes(prefix+" North") && areas.includes(prefix+" East"));
+        assert.ok(!areas.includes(original) && !areas.includes(second));
+        console.log("PASS",role,width,"address edits after reload and two area name corrections in one save");
       }
       assert.deepEqual(errors,[]);
       await page.close();

@@ -99,7 +99,8 @@ export const shopUpdateInput = z.object({
   location: text(300),
   notes: text(5000),
   reason: text(1000).min(1),
-}).strict();
+}).partial({name:true,contact:true,phone:true,area:true,location:true,notes:true})
+  .strict().refine(data=>Object.keys(data).some(k=>k!=="version" && k!=="reason"), "Change at least one field.");
 export const shopTransferInput = z.object({
   version: z.number().int().positive(),
   assignedExecutiveId: z.string().uuid(),

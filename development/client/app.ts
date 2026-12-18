@@ -437,7 +437,9 @@ function areaCheckbox(row: Row) {
 }
 function areaActions() {
   if (demo || !supervisor()) return "";
-  if (!selectingAreas) return '<div class="area-tools">'+button("Bulk Edit Area","data-area-start")+"</div>";
+  if (!selectingAreas) return '<div class="area-tools">'+
+    button("Edit Area Names","data-area-names")+
+    button("Bulk Edit Area","data-area-start")+"</div>";
   return `<div class="area-tools">
     <strong role="status" id="areaCount">${areaIds.size} selected</strong>
     ${button("Select All on Current Page","data-area-all")}
@@ -474,7 +476,19 @@ function areaForm(rename: boolean) {
     '<div class="form-grid">'+fields+field("area","New Area","text",true)+'</div><div id="areaPreview" aria-live="polite"></div>',
     submit("Preview changes"));
 }
-type AreaPreview = {token:string; total:number; customers:number; enquiries:number; newArea:string; examples:{name:string;area:string}[]};
+function editAreaNames() {
+  formAction = "area-preview";
+  const fields = meta.areas.filter(Boolean).map((area,index) =>
+    `<label class="area-name-row"><span>${h(area)}</span><input class="input" data-original-area="${h(area)}"
+      aria-label="New name for ${h(area)}" name="rename-${index}" maxlength="100" placeholder="New name"></label>`);
+  dialog("Edit Area Names","Enter new names only where needed. Each change applies to every matching record in the chosen lists.",
+    field("scope","Update","select",true,"both",[["both","Customers and Enquiries"],["customer","Customers only"],["lead","Enquiries only"]]) +
+    '<label class="area-search">Find an area<input type="search" class="input" data-find-area placeholder="Search area names"></label>'+
+    '<div class="area-names">'+fields.join("")+'</div><p id="areaMatches" hidden>No matching area names.</p>'+
+    '<div id="areaPreview" aria-live="polite"></div>',submit("Preview changes"));
+}
+type AreaPreview = {token:string; total:number; customers:number; enquiries:number; newArea:string; examples:{name:string;area:string}[];
+  changes?:{oldArea:string;newArea:string;customers:number;enquiries:number}[]};
 let areaReview: {plan: Row; preview: AreaPreview} | undefined;
 let areaRequest = 0;
 function clearAreaReview() {
@@ -486,7 +500,15 @@ function clearAreaReview() {
   }
 }
 async function reviewArea(data: Record<string,string>) {
-  const plan = data.scope
+  const editingNames = !!$("dialogBody").querySelector(".area-names");
+  const names = editingNames ? Array.from(document.querySelectorAll<HTMLInputElement>("[data-original-area]"))
+    .map(input=>({oldArea:input.dataset.originalArea!,newArea:input.value.trim()}))
+    .filter(item=>item.newArea && item.newArea!==item.oldArea) : [];
+  if (editingNames && !names.length) {
+    $("areaPreview").textContent = "Enter at least one new area name.";
+    return;
+  }
+  const plan = editingNames ? {mode:"names",scope:data.scope,names} : data.scope
     ? { mode:"rename", scope:data.scope, oldArea:data.oldArea, newArea:data.area }
     : { mode:"selected", scope:view==="shops"?"customer":"lead", ids:[...areaIds].sort(), newArea:data.area };
   const ticket = ++areaRequest;
@@ -503,11 +525,13 @@ async function reviewArea(data: Record<string,string>) {
       return;
     }
     areaReview = {plan,preview};
-    output.innerHTML = `<p><strong>${total} to update · ${customers} ${customers===1?"customer":"customers"} · ${enquiries} ${enquiries===1?"enquiry":"enquiries"}</strong></p>
-      <p>${data.scope ? h(data.oldArea)+" → " : "New area · "}<strong>${h(newArea)}</strong></p>
+    const summary = `<p><strong>${total} to update · ${customers} ${customers===1?"customer":"customers"} · ${enquiries} ${enquiries===1?"enquiry":"enquiries"}</strong></p>`;
+    output.innerHTML = summary + (preview.changes
+      ? preview.changes.map(item=>`<p>${h(item.oldArea)} → <strong>${h(item.newArea)}</strong> · Customers ${item.customers} · Enquiries ${item.enquiries}</p>`).join("")
+      : `<p>${data.scope ? h(data.oldArea)+" → " : "New area · "}<strong>${h(newArea)}</strong></p>
       ${!data.scope && total < areaIds.size ? `<p>${areaIds.size-total} already in this area will be skipped.</p>` : ""}
       ${examples.map(r=>`<div>${h(r.name)} · ${h(r.area)} → ${h(newArea)}</div>`).join("")}
-      ${total > examples.length ? `<p>And ${total-examples.length} more</p>` : ""}`;
+      ${total > examples.length ? `<p>And ${total-examples.length} more</p>` : ""}`);
     // A separate button prevents Enter in a text field from confirming an edit.
     $("dialogFoot").innerHTML = button("Confirm &amp; update "+total,"data-area-confirm",true);
     output.scrollIntoView({block:"nearest"});
@@ -532,7 +556,8 @@ async function confirmArea() {
     // The saved edit is final even if the separate metadata refresh fails.
     try { meta = await api("/metadata"); }
     catch {
-      if (!meta.areas.includes(preview.newArea)) meta.areas.push(preview.newArea);
+      for (const area of preview.changes?.map(item=>item.newArea) ?? [preview.newArea])
+        if (!meta.areas.includes(area)) meta.areas.push(area);
       toast("Area saved. Refresh to reload the full area list.");
     }
     filters.area = "";
@@ -605,7 +630,7 @@ function renderProfile() {
           true,
         );
   const pending = followups.filter((f) => f.status === "pending");
-  return `${button("← Back to list", "data-back")}${heading("Shop record", "Shop profile", `${h(s.area)} · ${s.synthetic ? "Synthetic review record" : s.status === "Customer" ? "Customer" : "Enquiry"}`)}<section class="panel"><div class="panel-body"><div class="hero-shop"><div><p class="eyebrow">${s.status === "Customer" ? "Shop profile" : "Enquiry"}</p><h2>${h(s.name)}</h2><p>${h(s.contact)}${s.contact && s.phone ? " · " : ""}${s.phone ? `<a href="tel:${h(s.phone.replace(/[^+\d]/g, ""))}">${h(s.phone)}</a>` : ""}</p><p>⌖ ${h(s.location || s.area)}</p></div><div class="shop-primary">${checkAction}<a class="followup-jump" href="#shop-followups">Follow-ups${pending.length ? ` (${pending.length} pending)` : ""} ↓</a></div></div><div class="grid-two section">${fact("ASSIGNED EXECUTIVE", person(s.assigned_executive_id))}${fact("SHOP STATUS", s.status)}${fact("LAST VISIT", date(visits[0]?.checked_in_at))}${fact("NEXT FOLLOW-UP", date(pending.map((f) => f.due_date).sort()[0]))}</div><div class="summary-strip section"><span><b>${visits.length}</b> total visits</span><span><b>${visits.filter((v) => businessDay(v.checked_in_at) === serverDay).length}</b> today</span><span>Added by ${h(person(s.created_by))}</span></div></div></section><div class="profile-main section"><div class="profile-history">${panel("Visit history", `${visits.length} recorded visits · Most recent first`, `<div class="panel-body visit-history">${visits.map(timeline).join("") || (executive() ? '<div class="empty">No visits yet. Check in to record the first visit.</div>' : '<div class="empty">No visits yet.</div>')}</div>`)}</div><aside class="stack profile-sidebar">${panel("Shop information", "Shared context for every field visit", `<div class="panel-body grid-two">${fact("Contact person", s.contact)}${fact("Mobile", s.phone)}${fact("Area", s.area)}${fact("Added to CRM", date(s.created_at))}${fact("Notes", s.notes)}</div>`)}${panel("Follow-ups", "Each item keeps its own owner and visit", `<div class="panel-body">${executive() && visitEnabled() && visits.some(v => v.visitor_id === me.actor.id && v.lifecycle === "completed") ? button("Add follow-up", "data-add-followup") : ""}${followups.map((f) => `<article class="followup-item"><strong>${date(f.due_date)}</strong> ${badge(f.status)}<p class="subheading">${h(person(f.owner_id))} · Visit ${date(visits.find((v) => v.id === f.visit_id)?.checked_in_at)}</p>${f.status === "pending" && f.owner_id === me.actor.id && executive() && visitEnabled() ? `<div class="actions section">${button("Complete", `data-followup="${f.id}" data-action="complete"`)}${button("Reschedule", `data-followup="${f.id}" data-action="reschedule"`)}${button("Cancel", `data-followup="${f.id}" data-action="cancel"`)}</div>` : f.status === "pending" && supervisor() && visitEnabled() ? `<div class="actions section">${button("Assign executive", `data-followup="${f.id}" data-action="assign"`)}</div>` : ""}</article>`).join("") || '<p class="empty">Set an optional date when completing your visit.</p>'}</div>`, "shop-followups") }${panel("Record history", "Who changed this shop and when", `<div class="panel-body">${button("View record history", "data-audit")}${supervisor() ? `<details class="section"><summary>Manage shop</summary><p class="help">Changes need a reason and stay in record history.</p><div class="actions section">${button("Edit shop details", "data-edit-shop")}${button("Transfer shop", "data-transfer-shop")}</div></details>` : ""}</div>`)}</aside></div>`;
+  return `${button("← Back to list", "data-back")}${heading("Shop record", "Shop profile", `${h(s.area)} · ${s.synthetic ? "Synthetic review record" : s.status === "Customer" ? "Customer" : "Enquiry"}`)}<section class="panel"><div class="panel-body"><div class="hero-shop"><div><p class="eyebrow">${s.status === "Customer" ? "Shop profile" : "Enquiry"}</p><h2>${h(s.name)}</h2><p>${h(s.contact)}${s.contact && s.phone ? " · " : ""}${s.phone ? `<a href="tel:${h(s.phone.replace(/[^+\d]/g, ""))}">${h(s.phone)}</a>` : ""}</p><p>⌖ ${h(s.location || s.area)}</p></div><div class="shop-primary">${checkAction}${supervisor() && !demo ? button(s.status === "Customer" ? "Edit Customer" : "Edit Enquiry", "data-edit-shop", true) : ""}<a class="followup-jump" href="#shop-followups">Follow-ups${pending.length ? ` (${pending.length} pending)` : ""} ↓</a></div></div><div class="grid-two section">${fact("ASSIGNED EXECUTIVE", person(s.assigned_executive_id))}${fact("SHOP STATUS", s.status)}${fact("LAST VISIT", date(visits[0]?.checked_in_at))}${fact("NEXT FOLLOW-UP", date(pending.map((f) => f.due_date).sort()[0]))}</div><div class="summary-strip section"><span><b>${visits.length}</b> total visits</span><span><b>${visits.filter((v) => businessDay(v.checked_in_at) === serverDay).length}</b> today</span><span>Added by ${h(person(s.created_by))}</span></div></div></section><div class="profile-main section"><div class="profile-history">${panel("Visit history", `${visits.length} recorded visits · Most recent first`, `<div class="panel-body visit-history">${visits.map(timeline).join("") || (executive() ? '<div class="empty">No visits yet. Check in to record the first visit.</div>' : '<div class="empty">No visits yet.</div>')}</div>`)}</div><aside class="stack profile-sidebar">${panel("Shop information", "Shared context for every field visit", `<div class="panel-body grid-two">${fact("Contact person", s.contact)}${fact("Mobile", s.phone)}${fact("Area", s.area)}${!demo ? fact("Location / Address", s.location || "—") : ""}${fact("Added to CRM", date(s.created_at))}${fact("Notes", s.notes)}</div>`)}${panel("Follow-ups", "Each item keeps its own owner and visit", `<div class="panel-body">${executive() && visitEnabled() && visits.some(v => v.visitor_id === me.actor.id && v.lifecycle === "completed") ? button("Add follow-up", "data-add-followup") : ""}${followups.map((f) => `<article class="followup-item"><strong>${date(f.due_date)}</strong> ${badge(f.status)}<p class="subheading">${h(person(f.owner_id))} · Visit ${date(visits.find((v) => v.id === f.visit_id)?.checked_in_at)}</p>${f.status === "pending" && f.owner_id === me.actor.id && executive() && visitEnabled() ? `<div class="actions section">${button("Complete", `data-followup="${f.id}" data-action="complete"`)}${button("Reschedule", `data-followup="${f.id}" data-action="reschedule"`)}${button("Cancel", `data-followup="${f.id}" data-action="cancel"`)}</div>` : f.status === "pending" && supervisor() && visitEnabled() ? `<div class="actions section">${button("Assign executive", `data-followup="${f.id}" data-action="assign"`)}</div>` : ""}</article>`).join("") || '<p class="empty">Set an optional date when completing your visit.</p>'}</div>`, "shop-followups") }${panel("Record history", "Who changed this shop and when", `<div class="panel-body">${button("View record history", "data-audit")}${supervisor() ? `<details class="section"><summary>Manage shop</summary><p class="help">Changes need a reason and stay in record history.</p><div class="actions section">${demo ? button("Edit shop details", "data-edit-shop") : ""}${button("Transfer shop", "data-transfer-shop")}</div></details>` : ""}</div>`)}</aside></div>`;
 }
 function currentDuty() {
   const s = duty.sessions.find(
@@ -923,9 +948,10 @@ function shopManagementForm(transfer: boolean) {
   const s = profile!.shop;
   formAction = transfer ? "transfer" : "shop-update";
   formId = s.id;
-  dialog(transfer ? "Transfer shop" : "Edit shop details", s.name,
-    `<div class="form-grid">${transfer ? field("assignedExecutiveId", "Assign shop to", "select", true, s.assigned_executive_id, meta.team.filter(p => p.role === "executive").map(p => [p.id, p.name])) : field("name", "Shop name", "text", true, s.name) + field("contact", "Contact person", "text", false, s.contact) + field("phone", "Mobile", "tel", false, s.phone) + field("area", "Area", "text", true, s.area) + field("location", "Location", "text", false, s.location) + field("notes", "Shop notes", "textarea", false, s.notes)}${field("reason", "Reason for this change", "textarea", true)}</div>${transfer ? '<p class="help section">Only the shop assignment changes. Past visits and existing follow-ups keep their owners. This transfer is recorded in history.</p>' : ""}`,
-    submit(transfer ? "Review transfer" : "Save shop details"));
+  const label = s.status === "Customer" ? "Customer" : "Enquiry";
+  dialog(transfer ? "Transfer shop" : demo ? "Edit shop details" : "Edit "+label, s.name,
+    `<div class="form-grid">${transfer ? field("assignedExecutiveId", "Assign shop to", "select", true, s.assigned_executive_id, meta.team.filter(p => p.role === "executive").map(p => [p.id, p.name])) : field("name", demo ? "Shop name" : label+" / Shop Name", "text", true, s.name) + field("contact", "Contact person", "text", false, s.contact) + field("phone", "Mobile", "tel", false, s.phone) + field("area", "Area", "text", !!s.area, s.area) + field("location", demo ? "Location" : "Location / Address", "text", false, s.location) + field("notes", "Shop notes", "textarea", false, s.notes)}${field("reason", "Reason for this change", "textarea", true)}</div>${transfer ? '<p class="help section">Only the shop assignment changes. Past visits and existing follow-ups keep their owners. This transfer is recorded in history.</p>' : ""}`,
+    submit(transfer ? "Review transfer" : demo ? "Save shop details" : "Save Changes"));
 }
 function addFollowupForm() {
   formAction = "followup-create";
@@ -1070,6 +1096,19 @@ document.addEventListener("click", async (e) => {
       return;
     }
     if (!demo && supervisor() && (view === "shops" || view === "leads")) {
+      if (d.areaNames !== undefined) {
+        if (unconfirmed) { showError(new Error("Retry the previous save first.")); return; }
+        clearTimeout(searchTimer);
+        const ticket = epoch;
+        target.disabled = true;
+        try {
+          const metadata = await api("/metadata",undefined,false,reads.signal);
+          if (ticket!==epoch || !target.isConnected) return;
+          meta = metadata;
+          editAreaNames();
+        } finally { target.disabled = false; }
+        return;
+      }
       if (d.areaStart !== undefined || d.areaExit !== undefined) {
         if (unconfirmed) { showError(new Error("Retry the previous save first.")); return; }
         stopAreaSelection();
@@ -1285,6 +1324,17 @@ document.addEventListener("toggle", (event) => {
 }, true);
 document.addEventListener("input", (e) => {
   const input = e.target as HTMLInputElement;
+  if (input.hasAttribute("data-find-area")) {
+    const term = input.value.trim().toLowerCase();
+    let visible = 0;
+    document.querySelectorAll<HTMLInputElement>("[data-original-area]").forEach(box=>{
+      const match = box.dataset.originalArea!.toLowerCase().includes(term);
+      box.closest("label")!.hidden = !match;
+      if (match) visible++;
+    });
+    $("areaMatches").hidden = visible>0;
+    return;
+  }
   if (formAction === "area-preview" && input.closest("#dialogForm")) clearAreaReview();
   if (input.id === "search") {
     areaIds.clear();
@@ -1346,6 +1396,16 @@ $("dialogForm").addEventListener("submit", (e) => {
   }
   const continueAdding = action === "customer" && (e as SubmitEvent).submitter?.getAttribute("value") === "another";
   const version = action.startsWith("followup:") ? profile!.followups.find(f => f.id === id)!.version : profile?.shop.version;
+  if (action === "shop-update" && !demo) {
+    for (const key of ["name","contact","phone","area","location","notes"]) {
+      if (data[key] === (form.elements.namedItem(key) as HTMLInputElement).defaultValue) delete data[key];
+    }
+    if (Object.keys(data).length===1) {
+      $("saveErrorDialog").textContent = "Change at least one detail before saving.";
+      $("saveErrorDialog").hidden = false;
+      return;
+    }
+  }
   if (action === "transfer" && !window.confirm(`Transfer ${profile!.shop.name} to ${person(data.assignedExecutiveId)}? Existing visits and follow-ups will keep their owners. The transfer and reason will be recorded.`)) return;
   if (action === "followup:cancel" && !window.confirm("Cancel this follow-up? Its history will be kept.")) return;
   void mutateWork(async () => {
@@ -1389,8 +1449,14 @@ $("dialogForm").addEventListener("submit", (e) => {
         if (!meta.areas.includes(result.shop.area)) meta.areas.push(result.shop.area);
       }
     }
-    if (action === "shop-update" || action === "transfer")
+    if (action === "shop-update" || action === "transfer") {
       await api(`/shops/${id}/${action === "transfer" ? "transfer" : "update"}`, {...data, version}, true);
+      if (!demo && action==="shop-update" && data.area) {
+        try { meta = await api("/metadata"); }
+        catch { toast("Changes saved. Refresh to reload the area list."); }
+        if (filters.area && filters.area !== data.area) { filters.area=""; filters.page=0; }
+      }
+    }
     if (action === "lead-status") await api(`/leads/${id}/status`, {...data, version}, true);
     if (action === "account-add") await api("/accounts", data, true);
     if (action === "account-reset") await api(`/accounts/${id}/reset-password`, data, true);
@@ -1404,7 +1470,7 @@ $("dialogForm").addEventListener("submit", (e) => {
         true,
       );
     }
-  }, action === "customer" ? "Customer saved." : action === "enquiry" ? "Enquiry saved." : action === "checkout" ? "Visit completed and saved." : action === "lead" ? "New shop saved. You can now check in." : action.startsWith("followup") ? "Follow-up saved." : action === "account-add" ? "Staff account created." : action === "account-reset" ? "Password reset. Share it privately." : action === "account-role" ? "Role saved. The staff member has been signed out." : "Shop change saved in record history.", continueAdding);
+  }, action === "shop-update" ? "Changes saved." : action === "customer" ? "Customer saved." : action === "enquiry" ? "Enquiry saved." : action === "checkout" ? "Visit completed and saved." : action === "lead" ? "New shop saved. You can now check in." : action.startsWith("followup") ? "Follow-up saved." : action === "account-add" ? "Staff account created." : action === "account-reset" ? "Password reset. Share it privately." : action === "account-role" ? "Role saved. The staff member has been signed out." : "Shop change saved in record history.", continueAdding);
 });
 window.addEventListener("focus",()=>screenReads.clear());
 window.addEventListener("offline", () =>
