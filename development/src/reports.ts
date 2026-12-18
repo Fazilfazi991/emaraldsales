@@ -81,9 +81,18 @@ export class Reports {
         (SELECT count(*)::int FROM visits v WHERE v.organization_id=m.organization_id AND v.visitor_id=u.id AND v.lifecycle='open') AS open_visits,
         (SELECT count(*)::int FROM followups f WHERE f.organization_id=m.organization_id AND f.owner_id=u.id AND f.status='pending') AS pending_followups,
         (SELECT count(*)::int FROM followups f WHERE f.organization_id=m.organization_id AND f.owner_id=u.id AND f.status='pending' AND f.due_date <= $6::date) AS due_followups,
-        (SELECT count(*)::int FROM duty_sessions d WHERE d.organization_id=m.organization_id AND d.executive_id=u.id AND d.started_at < $4::timestamptz AND d.started_at <= $5::timestamptz AND COALESCE(d.ended_at,$5::timestamptz)>$3::timestamptz) AS recorded_sessions,
+        duty.recorded_sessions, duty.first_start, duty.last_end,
         COALESCE((SELECT CASE WHEN EXISTS(SELECT 1 FROM rest_intervals r WHERE r.organization_id=d.organization_id AND r.session_id=d.id AND r.ended_at IS NULL) THEN 'On break' ELSE 'On duty' END FROM duty_sessions d WHERE d.organization_id=m.organization_id AND d.executive_id=u.id AND d.ended_at IS NULL LIMIT 1),'Off duty') AS duty_status
-        FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.organization_id=$1 AND m.role IN ('executive','delivery') AND ($2::uuid IS NULL OR u.id=$2) ORDER BY u.name,u.id`,[...args,f.to])).rows;
+        FROM memberships m JOIN users u ON u.id=m.user_id
+        CROSS JOIN LATERAL (
+          SELECT count(*)::int AS recorded_sessions, min(d.started_at) AS first_start,
+            CASE WHEN bool_and(d.ended_at IS NOT NULL AND d.ended_at <= $5::timestamptz)
+              THEN max(d.ended_at) END AS last_end
+          FROM duty_sessions d WHERE d.organization_id=m.organization_id AND d.executive_id=u.id
+            AND d.started_at < $4::timestamptz AND d.started_at <= $5::timestamptz
+            AND COALESCE(d.ended_at,$5::timestamptz)>$3::timestamptz
+        ) duty
+        WHERE m.organization_id=$1 AND m.role IN ('executive','delivery') AND ($2::uuid IS NULL OR u.id=$2) ORDER BY u.name,u.id`,[...args,f.to])).rows;
       result.staff=staff;
       const sum=(key:string)=>staff.reduce((n,r)=>n+Number(r[key]),0);
       result.summary={executives:staff.length,checked_in:sum("checked_in"),completed_visits:sum("completed_visits"),open_visits:sum("open_visits"),pending_followups:sum("pending_followups"),due_followups:sum("due_followups"),recorded_sessions:sum("recorded_sessions"),on_duty:staff.filter(s=>s.duty_status==="On duty").length,on_break:staff.filter(s=>s.duty_status==="On break").length};

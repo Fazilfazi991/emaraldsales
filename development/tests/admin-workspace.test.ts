@@ -36,6 +36,11 @@ test('Admin workspace: separation, bounded saved overview, employee lifecycle an
    const result=await admin.overview(owner,new URLSearchParams());
    assert.equal(result.totals.employees,6);assert.equal(result.customers+result.enquiries,before);
    assert.equal(result.rows.length,6);const e=result.rows.find((r:any)=>r.id===executive.id);assert.ok(e.working_minutes>=0&&e.working_minutes<=120);
+   const midnight=Date.parse(result.day+'T00:00:00+04:00');
+   assert.equal(Date.parse(e.first_start),midnight-3600000);
+   assert.equal(e.last_end?Date.parse(e.last_end):null,Date.parse(result.as_of)>=midnight+7200000?midnight+7200000:null);
+   const absent=result.rows.find((r:any)=>r.id===manager.id);
+   assert.deepEqual([absent.first_start,absent.last_end],[null,null]);
    assert.ok(result.rows.every((r:any)=>!('password_hash' in r)&&!('email' in r)));
    const expected=(await db.query<any>("SELECT count(*)::int n FROM followups WHERE status='pending'")).rows[0].n;assert.equal(Number(result.totals.pending),expected);
   });
