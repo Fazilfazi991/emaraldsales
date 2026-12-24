@@ -137,6 +137,51 @@ export function requestHandler(db: Database, settings: Config): RequestListener 
       const perf=timing();if(perf)perf.allowed=perf.requested&&(actor.role==="manager"||actor.role==="admin")&&!path.endsWith("/export");
       if (actor.role === "delivery" && !["/api/me","/api/metadata","/api/logout","/api/duty","/api/duty/start","/api/duty/rest","/api/duty/return","/api/duty/end"].includes(path))
         throw new Fault(403, "FORBIDDEN", "This account currently supports duty attendance only.");
+      if (path === "/api/customers/import" && method === "POST") {
+        if (actor.role !== "admin" && actor.role !== "manager") throw new Fault(403,"FORBIDDEN","Only Admin and Sales Manager can import customers.");
+        await send(200, await crm.importCustomers(actor, key, await jsonBody(req, 704000)));
+        return;
+      }
+      const listDownload = path.match(/^\/api\/(customers|visits)\/(export|template)$/);
+      if (method === "GET" && listDownload) {
+        if (actor.role !== "admin" && actor.role !== "manager") throw new Fault(403,"FORBIDDEN","Only Admin and Sales Manager can download these files.");
+        const customers = listDownload[1] === "customers";
+        const template = customers && listDownload[2] === "template";
+        if (!template && listDownload[2] !== "export") throw new Fault(404,"NOT_FOUND","File not found.");
+        const format = template ? "xlsx" : z.enum(["xlsx","pdf"]).parse(url.searchParams.get("format"));
+        let bytes: Buffer;
+        if (template) {
+          bytes = await (await import("./customer-workbook.js")).customerTemplate();
+        } else {
+          const params = url.searchParams;
+          params.set("kind", "customer");
+          const { rows, total } = customers ? await crm.listShops(actor, params, true) : await crm.visits(actor, params, db, true);
+          if (total > 2000) throw new Fault(422,"EXPORT_TOO_LARGE","Narrow the filters to 2,000 records or fewer.");
+          const asOf = new Date();
+          const keys = customers
+            ? [["name","Customer"],["area","Area"],["contact","Contact person"],["phone","Phone"],["location","Address"],["visit_count","Visits"]]
+            : [["shop_name","Shop"],["area","Area"],["visitor_name","Employee"],["checked_in_at","Check in (UAE)"],["checked_out_at","Check out (UAE)"],["outcome","Outcome"],["notes","Notes"]];
+          const time = new Intl.DateTimeFormat("en-AE",{timeZone:"Asia/Dubai",dateStyle:"medium",timeStyle:"short"});
+          const report = {
+            kind:listDownload[1], title:customers ? "Customer report" : "Visit history",
+            from:params.get("from") || "Any date",to:params.get("to") || "Any date",
+            person:null,timeZone:"Asia/Dubai",asOf,total,
+            notes:params.getAll("area").length ? [`Areas: ${params.getAll("area").join(", ")}`] : [],
+            columns:keys.map(([key,label])=>({key,label})),
+            rows:customers ? rows : rows.map(row=>({...row,
+              checked_in_at:time.format(new Date(row.checked_in_at)),
+              checked_out_at:row.checked_out_at ? time.format(new Date(row.checked_out_at)) : "Ongoing",
+            })),
+          };
+          const { excelReport, pdfReport } = await import("./report-downloads.js");
+          bytes = format === "xlsx" ? await excelReport(report) : await pdfReport(report);
+          await db.transaction(tx => audit(tx,actor,"report.download","report",randomUUID(),{kind:report.kind,format,records:total}));
+        }
+        res.setHeader("Content-Type",format === "xlsx" ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" : "application/pdf");
+        res.setHeader("Content-Disposition",`attachment; filename="emerald-${template ? "customer-template" : listDownload[1]}.${format}"`);
+        res.end(bytes);
+        return;
+      }
       const reportRoute = path.match(/^\/api\/reports\/(activity|duty|followups)(\/export)?$/);
       if (reportRoute && method === "GET") {
         const kind = reportRoute[1] as ReportKind;

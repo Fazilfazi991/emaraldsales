@@ -20,6 +20,7 @@ type Filter = {
   q: string;
   person: string;
   area: string;
+  areas?: string[];
   status: string;
   when: string;
   from: string;
@@ -398,11 +399,14 @@ function options(values: [string, string][], selected: string) {
     .join("");
 }
 function toolbar(visits = false) {
-  const count = [filters.person, filters.area, filters.status, filters.when, filters.from, filters.to].filter(Boolean).length;
+  const count = [filters.person, filters.areas?.length || filters.area, filters.status, filters.when, filters.from, filters.to].filter(Boolean).length;
   const range = visits
     ? filters.when === "custom" ? `<div class="date-range-fields"><label class="form-field">From<input class="input" type="date" data-range-date="from" value="${h(filters.from)}"></label><label class="form-field">To<input class="input" type="date" data-range-date="to" value="${h(filters.to)}"></label></div>` : ""
     : `<div class="date-range-fields"><label class="form-field">Added from<input class="input" type="date" data-range-date="from" value="${h(filters.from)}"></label><label class="form-field">Added to<input class="input" type="date" data-range-date="to" value="${h(filters.to)}"></label></div>`;
-  return `<div class="toolbar"><label class="search"><span class="search-icon">⌕</span><input class="input" id="search" placeholder="${visits ? "Search shop, executive or notes…" : "Search shop, mobile, contact or area…"}" aria-label="${visits ? "Search visits" : "Search shops"}" value="${h(filters.q)}"></label><details class="filter-options" ${filtersOpen ? "open" : ""}><summary>${count ? `Filters · ${count} active` : "More filters"}</summary><div class="filter-fields"><select class="select" aria-label="Filter by sales executive" data-filter="person">${options([["", "All executives"], ...meta.team.filter((m) => m.role === "executive").map((m) => [m.id, m.name] as [string, string])], filters.person)}</select><select class="select" aria-label="Filter by area" data-filter="area">${options([["", "All areas"], ...meta.areas.map((a) => [a, a] as [string, string])], filters.area)}</select><select class="select" aria-label="Filter by status" data-filter="status">${options([["", "All statuses"], ...(visits ? [...outcomes, "Currently Visiting"] : shopStatuses).map((a) => [a, a] as [string, string])], filters.status)}</select><select class="select" aria-label="${visits ? "Filter visits by date" : "Filter customers and enquiries by visit status"}" data-filter="when">${options(
+  const multiple = !demo && !visits && view === "shops" && !visitSearch();
+  const areaPicker = multiple ? `<details><summary>Areas (${filters.areas?.length || "all"})</summary><div style="max-height:16rem;overflow:auto">${meta.areas.map(a=>`<label style="display:block;padding:.35rem"><input type="checkbox" data-customer-area="${h(a)}" ${filters.areas?.includes(a) ? "checked" : ""}> ${h(a)}</label>`).join("")}</div>${button("Apply areas","data-apply-customer-areas")}</details>` : `<select class="select" aria-label="Filter by area" data-filter="area">${options([["", "All areas"], ...meta.areas.map((a) => [a, a] as [string, string])], filters.area)}</select>`;
+  const files = !demo && supervisor() && (visits || multiple) ? `<div class="actions">${button("Download Excel",'data-list-export="xlsx"')}${button("Download PDF",'data-list-export="pdf"')}${multiple ? button("Excel template","data-customer-template")+button("Import Excel","data-customer-import")+'<input type="file" id="customerWorkbook" accept=".xlsx" hidden>' : ""}</div>` : "";
+  return `${files}<div class="toolbar"><label class="search"><span class="search-icon">⌕</span><input class="input" id="search" placeholder="${visits ? "Search shop, executive or notes…" : "Search shop, mobile, contact or area…"}" aria-label="${visits ? "Search visits" : "Search shops"}" value="${h(filters.q)}"></label><details class="filter-options" ${filtersOpen ? "open" : ""}><summary>${count ? `Filters · ${count} active` : "More filters"}</summary><div class="filter-fields"><select class="select" aria-label="Filter by sales executive" data-filter="person">${options([["", "All executives"], ...meta.team.filter((m) => m.role === "executive").map((m) => [m.id, m.name] as [string, string])], filters.person)}</select>${areaPicker}<select class="select" aria-label="Filter by status" data-filter="status">${options([["", "All statuses"], ...(visits ? [...outcomes, "Currently Visiting"] : shopStatuses).map((a) => [a, a] as [string, string])], filters.status)}</select><select class="select" aria-label="${visits ? "Filter visits by date" : "Filter customers and enquiries by visit status"}" data-filter="when">${options(
     visits
       ? [
           ["", "All dates"],
@@ -689,6 +693,7 @@ function query() {
   const p = new URLSearchParams({ page: String(filters.page), q: filters.q.trim() });
   for (const k of ["person", "area", "status"] as const)
     if (filters[k]) p.set(k, filters[k]);
+  for (const area of filters.areas ?? []) p.append("area", area);
   if (view === "leads") p.set("lead", "true");
   if (!demo && view === "leads") p.set("kind", "lead");
   if (!demo && view === "shops") p.set("kind", visitSearch() ? "all" : "customer");
@@ -1197,6 +1202,23 @@ document.addEventListener("click", async (e) => {
       await render();
       return;
     }
+    if (d.applyCustomerAreas !== undefined) {
+      filters.areas = [...document.querySelectorAll<HTMLInputElement>("[data-customer-area]:checked")].map(input => input.dataset.customerArea!);
+      filters.area = "";
+      filters.page = 0;
+      areaIds.clear();
+      void render();
+      return;
+    }
+    if (d.listExport || d.customerTemplate !== undefined) {
+      const path = d.listExport ? `/${view === "visits" ? "visits" : "customers"}/export?${query()}&format=${d.listExport}` : "/customers/template";
+      void downloadReport(path).catch(showError);
+      return;
+    }
+    if (d.customerImport !== undefined) {
+      if (!unconfirmed && !submitting) $<HTMLInputElement>("customerWorkbook").click();
+      return;
+    }
     if (d.add !== undefined) {
       clearTimeout(searchTimer);
       if (executive()) leadForm();
@@ -1349,6 +1371,28 @@ document.addEventListener("input", (e) => {
 });
 document.addEventListener("change", (e) => {
   const input = e.target as HTMLSelectElement | HTMLInputElement;
+  if (input.id === "customerWorkbook" && supervisor()) {
+    const file = (input as HTMLInputElement).files?.[0];
+    input.value = "";
+    if (!file) return;
+    if (!/\.xlsx$/i.test(file.name) || file.size > 500000) {
+      showError(new Error("Choose an .xlsx file under 500 KB."));
+      return;
+    }
+    if (!window.confirm(`Import customers from "${file.name}"? This adds new customer records.`)) return;
+    const reader = new FileReader();
+    reader.onerror = () => showError(new Error("The workbook could not be read."));
+    reader.onload = () => {
+      const workbook = String(reader.result).split(",")[1];
+      void mutateWork(async () => {
+        const result = await api("/customers/import", { workbook }, true);
+        try { meta = await api("/metadata"); } catch { /* The import is already saved. */ }
+        toast(`${result.count} customers imported.`);
+      }, "Customer import saved.");
+    };
+    reader.readAsDataURL(file);
+    return;
+  }
   if (input.dataset.areaId && selectingAreas && supervisor()) {
     if ((input as HTMLInputElement).checked) areaIds.add(input.dataset.areaId);
     else areaIds.delete(input.dataset.areaId);

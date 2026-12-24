@@ -136,7 +136,8 @@ export class CRM {
       throw error;
     }
   }
-  async listShops(actor: Actor, p: URLSearchParams) {
+  async listShops(actor: Actor, p: URLSearchParams, exporting = false) {
+    if (exporting) management(actor);
     const kind = z.enum(["all", "customer", "lead"]).parse(p.get("kind") ?? "all");
     const page = z.coerce
       .number()
@@ -161,7 +162,7 @@ export class CRM {
       actor.organizationId,
       q,
       p.get("person") || null,
-      p.get("area") || null,
+      z.array(z.string().min(1).max(100)).max(100).parse(p.getAll("area").filter(Boolean)),
       p.get("status") || null,
       p.get("lead") === "true",
       p.get("when") || null,
@@ -172,7 +173,7 @@ export class CRM {
     ];
     if (filters[2]) z.string().uuid().parse(filters[2]);
     const where = `s.organization_id=$1 AND ($2='%%' OR concat_ws(' ',s.name,s.contact,s.phone,s.area,s.location) ILIKE $2)
-      AND ($3::uuid IS NULL OR s.assigned_executive_id=$3) AND ($4::text IS NULL OR s.area=$4)
+      AND ($3::uuid IS NULL OR s.assigned_executive_id=$3) AND (cardinality($4::text[])=0 OR s.area=ANY($4))
       AND ($5::text IS NULL OR s.status=$5) AND (NOT $6::boolean OR s.status<>'Customer')
       AND ($8::text='all' OR ($8='customer' AND s.status='Customer') OR ($8='lead' AND s.status<>'Customer'))
       AND ($9::uuid IS NULL OR s.status='Customer' OR s.assigned_executive_id=$9)
@@ -185,8 +186,8 @@ export class CRM {
       SELECT s.*, (SELECT count(*)::int FROM visits v WHERE v.shop_id=s.id) AS visit_count,
       (SELECT max(checked_in_at) FROM visits v WHERE v.shop_id=s.id) AS last_visit,
       (SELECT min(due_date)::text FROM followups f WHERE f.shop_id=s.id AND f.status='pending') AS next_followup
-      FROM filtered s ORDER BY lower(s.name),s.id LIMIT 40 OFFSET $12
-    ) SELECT (SELECT count(*)::int FROM filtered) AS total, COALESCE((SELECT jsonb_agg(to_jsonb(paged) ORDER BY lower(paged.name),paged.id) FROM paged),'[]'::jsonb) AS rows`,[...filters,page*40])).rows[0];
+      FROM filtered s ORDER BY lower(s.name),s.id LIMIT $13 OFFSET $12
+    ) SELECT (SELECT count(*)::int FROM filtered) AS total, COALESCE((SELECT jsonb_agg(to_jsonb(paged) ORDER BY lower(paged.name),paged.id) FROM paged),'[]'::jsonb) AS rows`,[...filters,exporting ? 0 : page*40,exporting ? 2001 : 40])).rows[0];
     const rows: Row[]=data.rows, count: number=data.total;
     return { rows, total: count, page, pageSize: 40 };
   }
@@ -321,7 +322,8 @@ export class CRM {
       return { followup };
     });
   }
-  async visits(actor: Actor, p: URLSearchParams, db: Queryable = this.db) {
+  async visits(actor: Actor, p: URLSearchParams, db: Queryable = this.db, exporting = false) {
+    if (exporting) management(actor);
     const page = z.coerce
       .number()
       .int()
@@ -358,8 +360,8 @@ export class CRM {
       AND ($8::uuid IS NULL OR s.status='Customer' OR s.assigned_executive_id=$8)`;
     const join =
       "FROM visits v JOIN shops s ON s.id=v.shop_id JOIN users u ON u.id=v.visitor_id";
-    const data=(await readQuery<{rows:Row[];total:number}>(db,`WITH filtered AS NOT MATERIALIZED (SELECT v.*,s.name AS shop_name,s.area,u.name AS visitor_name ${join} WHERE ${where}), paged AS (SELECT * FROM filtered ORDER BY checked_in_at DESC,id LIMIT 40 OFFSET $9)
-      SELECT (SELECT count(*)::int FROM filtered) AS total, COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.checked_in_at DESC,p.id) FROM paged p),'[]'::jsonb) AS rows`,[...args,page*40])).rows[0];
+    const data=(await readQuery<{rows:Row[];total:number}>(db,`WITH filtered AS NOT MATERIALIZED (SELECT v.*,s.name AS shop_name,s.area,u.name AS visitor_name ${join} WHERE ${where}), paged AS (SELECT * FROM filtered ORDER BY checked_in_at DESC,id LIMIT $10 OFFSET $9)
+      SELECT (SELECT count(*)::int FROM filtered) AS total, COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.checked_in_at DESC,p.id) FROM paged p),'[]'::jsonb) AS rows`,[...args,exporting ? 0 : page*40,exporting ? 2001 : 40])).rows[0];
     const {rows,total}=data;
     return { rows, total, page, pageSize: 40 };
   }
@@ -521,6 +523,20 @@ export class CRM {
     const data = shopCreationInput.parse(body);
     if (data.checkIn) throw new Fault(403, "FORBIDDEN", "Creating a customer cannot start a visit.");
     return this.insertShop(actor, key, "Customer", data);
+  }
+  async importCustomers(actor: Actor, key: string | undefined, body: unknown) {
+    management(actor);
+    const { parseCustomerWorkbook } = await import("./customer-workbook.js");
+    const customers = await parseCustomerWorkbook(body);
+    return this.mutate(actor, key, "customers.import", customers, async tx => {
+      const records = customers.map(data => ({...data, id: randomUUID()}));
+      await tx.query(`INSERT INTO shops(id,organization_id,name,contact,phone,area,location,notes,status,created_by)
+        SELECT id,$1,name,contact,phone,area,location,notes,'Customer',$2
+        FROM jsonb_to_recordset($3::jsonb) AS r(id uuid,name text,contact text,phone text,area text,location text,notes text)`,
+        [actor.organizationId, actor.id, JSON.stringify(records)]);
+      await audit(tx, actor, "customers.import", "shop", randomUUID(), { ids: records.map(row => row.id) });
+      return { count: records.length };
+    });
   }
   private insertShop(actor: Actor, key: string | undefined, status: "Customer" | "New Lead", data: z.infer<typeof shopCreationInput>) {
     const customer = status === "Customer";
